@@ -30,14 +30,23 @@ link through an install, so the first tap is lost.
 
 `AlbumShareLink` owns the URL format
 (`https://hollowpoint.tv/a/<g|m>/<folderId>?n=`); those provider codes are a
-published format and must not follow enum renames. `.onOpenURL` in `AdditApp`
+published format and must not follow enum renames. Anyone can write a link,
+so parsing refuses one whose folder or song ID isn't shaped like an ID
+(`CloudID`, 2026-12-12; `skill://security`), and a malformed `c` is dropped. `.onOpenURL` in `AdditApp`
 branches share link vs Google OAuth callback — order matters, GIDSignIn swallows
 what it's handed. A link parks in `ShareLinkService` until `ContentView` has an
 account and a store to drain it into, which is what makes tap-link → sign-in →
 album work. Both the picker and links import through `AlbumImporter`; keep it
 that way or the two drift. A `?t=` on the same URL makes it a *song* link — the
 album still travels, since a track is only reachable through its folder, and `t`
-just says where to start.
+just says where to start. A link that adds the album starts the song before the album page
+has read the album's order (tracks numbered by file name until then); the
+queue catches up when it does (`AudioPlayerService.followAlbumOrder`,
+2026-12-12). For someone new, whose library the link is about to fill, the
+library's first look (Find Music in Drive) is held until they leave the
+link's album for the library, song link or album link, and it comes as a page
+whenever the mini player is up, so it stays in front
+(`skill://first-run`).
 
 The preview card is built twice on purpose: `AlbumLinkShareItem`
 (`LPLinkMetadata`) uses the cover already in memory for the share sheet, and the

@@ -92,6 +92,22 @@ protocol CloudDriveService {
     /// See `skill://folder-tracking`.
     func listWatchedChildren(ofFolders folderIds: [String]) async throws -> [String: [FolderChild]]
 
+    // Finding music (Find Music in Drive)
+    /// Whether this drive can look for music across the whole account. Off
+    /// where the provider's search can't ask for audio by type — Graph's
+    /// matches names — so Find Music in Drive isn't offered there yet.
+    var supportsMusicScan: Bool { get }
+    /// Every audio file the account can see, its own and what's shared with
+    /// it, wherever it sits, newest change first, a page at a time, with the
+    /// folder each one is in (`parents`). Find Music in Drive groups them by
+    /// folder: a folder with songs directly inside is what Addit adds as an
+    /// album. The same type test as `listAudioFiles`, so a folder found here
+    /// lists the songs it was counted for.
+    func listAudioEverywhere(pageToken: String?) async throws -> DriveFileListResponse
+    /// What Find Music in Drive shows about a folder it found, or `nil` for
+    /// one it shouldn't offer: the drive's own root, or anything in the trash.
+    func musicFolder(id: String) async throws -> MusicFolderInfo?
+
     // NOTE: comments are deliberately NOT part of this protocol. OneDrive
     // has no comments API, and per-album chat is a Google-only feature —
     // ChatView talks to the concrete GoogleDriveService directly, and the

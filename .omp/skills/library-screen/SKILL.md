@@ -1,6 +1,6 @@
 ---
 name: library-screen
-description: The library screen's internals — the Cosmos-tight grid whose labels come and go with the way it's scrolled (LibraryLabelReveal.swift), Home Screen–style folders and hold-to-arrange (LibraryArrange.swift, LibraryView+Arrange.swift, LibraryFolder), the FolderZoom open animation and its performance rules, Sort by Color (ColorSort.swift, tools/colorsortpreview), the endless colour-sorted canvas and the layout menu (LibraryCanvas.swift, CanvasGrid), and cover thumbnails fetched at their drawn size (AlbumArtService). READ THIS before editing LibraryView, the grid's spacing or labels, arrange mode, folders, colour sort, the canvas, GlassRim, or cover loading.
+description: The library screen's internals — the Cosmos-tight grid whose labels come and go with the way it's scrolled (LibraryLabelReveal.swift), Home Screen–style folders and hold-to-arrange (LibraryArrange.swift, LibraryView+Arrange.swift, LibraryFolder), the FolderZoom open animation and its performance rules, Sort by Color (ColorSort.swift, tools/colorsortpreview), the endless colour-sorted canvas and the layout menu (LibraryCanvas.swift, CanvasGrid), cover thumbnails fetched at their drawn size (AlbumArtService). The empty library and the first run are skill://first-run. READ THIS before editing LibraryView, the grid's spacing or labels, arrange mode, folders, colour sort, the canvas, GlassRim, or cover loading.
 ---
 
 # Library screen internals (Addit)
@@ -314,6 +314,13 @@ launch --console --terminate-existing` streams it (it's how the
 `containerSize` mistake was found). During a fling, the
 first layout pass of a frame still has the previous frame's labels; SwiftUI
 lays out again at the same offset before drawing.
+
+## The empty library and the first run
+
+In `skill://first-run` since 2026-12-15: Find Music in Drive and its intro
+page, when it opens by itself, the welcome held for a link's newcomer, and
+the empty state. What the library itself offers them — `gridGutter`, the
+covers' corner, `.slideArrival` — is here.
 
 ## Switching libraries slides like opening an album
 

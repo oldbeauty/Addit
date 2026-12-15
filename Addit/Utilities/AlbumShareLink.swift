@@ -171,10 +171,9 @@ struct AlbumShareLink: Equatable, Hashable, Identifiable {
         // `pathComponents` is already percent-decoded, so a OneDrive `%7C` is
         // back to `|` here.
         let folderId = segments[2]
-        guard !folderId.isEmpty else { return nil }
-
-        self.source = source
-        self.folderId = folderId
+        // Anyone can write a link, and its IDs go into requests: one that isn't
+        // shaped like an ID makes this not a link (`CloudID`).
+        guard CloudID.isValid(folderId, for: source) else { return nil }
 
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         func value(_ key: String) -> String? {
@@ -183,9 +182,18 @@ struct AlbumShareLink: Equatable, Hashable, Identifiable {
             guard let trimmed, !trimmed.isEmpty else { return nil }
             return String(trimmed.prefix(Self.maxNameLength))
         }
+        // The song is only ever looked up among the album's tracks, but a link
+        // with a malformed one wasn't written by Addit, so it goes the same way.
+        let trackFileId = value("t")
+        if let trackFileId, !CloudID.isValid(trackFileId, for: source) { return nil }
+
+        self.source = source
+        self.folderId = folderId
         self.name = value("n")
         self.artist = value("a")
-        self.coverFileId = value("c")
-        self.trackFileId = value("t")
+        // Only the web card reads the cover, and only on Drive: one that isn't
+        // a Drive ID is dropped rather than refusing the link.
+        self.coverFileId = value("c").flatMap { CloudID.isValid($0, for: .googleDrive) ? $0 : nil }
+        self.trackFileId = trackFileId
     }
 }

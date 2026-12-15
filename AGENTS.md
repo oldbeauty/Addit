@@ -17,9 +17,11 @@ Google Drive + OneDrive + local iPhone storage.
 | Launch screen: wordmark, ripple field, colorways, analysis overlay, plaque, and the app icon made of the wordmark | `skill://launch-screen` |
 | Glass ornaments, menu icons, the playing-track globe (wire globe + plasma core + drum-hit ripples), anything reading the scroll offset, Liquid Glass that moves | `skill://glass-ornaments` |
 | Library: grid spacing & the label line, folders, arrange mode, folder zoom, Sort by Color, the canvas, cover thumbnails | `skill://library-screen` |
+| The empty library and the first run: Find Music in Drive, its intro page and wave, when it opens by itself, the welcome held for someone arriving by a link | `skill://first-run` |
 | Share links, the site handshake, link previews | `skill://share-links` |
-| Sign-in, drive requests and uploads, background transfers, album sync | `skill://cloud-services` |
+| Sign-in (and the heads-up before Google's screens), drive requests and uploads, finding music across a drive, background transfers, album sync | `skill://cloud-services` |
 | Folder tracking: the Tracking screen, what counts as new, checks, `listWatchedChildren` | `skill://folder-tracking` |
+| Security and Google's CASA assessment: tokens, network sessions, IDs from links, Drive queries, logging, the site's headers and CSP, the lab's checks | `skill://security` |
 
 ## Build & verify
 
@@ -45,8 +47,14 @@ Signing check (device builds): append
 - Google OAuth client ID is duplicated in `Constants.swift` + `Info.plist`
   (`GIDClientID` + the `com.googleusercontent.apps.*` URL scheme) — keep in sync.
 - OAuth uses the **full `drive` scope** (settled — collaborative editing of
-  shared folders needs it; not `drive.file`). App Store/external distribution
-  needs a CASA Tier 2 assessment; internal TestFlight does not.
+  shared folders needs it; not `drive.file`). Google requires a yearly CASA
+  assessment for it (AL1, first due 2027-03-06): `skill://security`.
+- **Nothing from outside reaches a request raw**: an ID from a link passes
+  `CloudID`, every Drive `q` value goes through
+  `GoogleDriveService.queryLiteral`, OneDrive path IDs through `pathSegment`.
+  Tokens live only in the Keychain (this device only), and nothing the
+  network fetches is written to disk by it: sessions are ephemeral and the
+  shared URL cache is memory-only.
 - **A Google session is adopted only through `GoogleAuthService.adopt(_:)`**,
   which requires the `drive` scope — never assign `currentUser` directly.
   Consent shows Drive as an unticked checkbox, and a session without it is a
@@ -119,6 +127,11 @@ Signing check (device builds): append
 
 ## Conventions
 
+- **UI follows `DESIGN.md` — read it before any UI work.** Build with its kit,
+  `Clearcoat.swift` (`typeRole`, the button styles, `clearcoatTray`). The old
+  Phosphor readout layer (pixel type, ice-cyan, glow) is retired: nothing new
+  uses `Font.readout` or `Phosphor.lit`. Screens move over one at a time, only
+  when they're the task.
 - SwiftUI + Observation (`@Observable`) — not Combine/`ObservableObject`.
 - Unsupported audio formats convert via AVAssetExportSession/AVAssetReader
   (`AudioPlayerService.convertToCompatibleFormat`). A track that won't play
@@ -143,19 +156,21 @@ Signing check (device builds): append
   twice as often, and anything paced per tick, twice as fast.
 - Debug logging gated `#if DEBUG`, with filterable prefixes: **`[Q]`**
   (queue/playback decisions in `AudioPlayerService` — detailed enough to
-  reconstruct the whole playback timeline), **`[NP]`** (Now Playing artwork)
-  and **`[Orb]`** (the playing-track globe: its output hook, how early hits
-  arrive, what its frames and following the scroll cost).
+  reconstruct the whole playback timeline), **`[NP]`** (Now Playing artwork),
+  **`[Orb]`** (the playing-track globe: its output hook, how early hits
+  arrive, what its frames and following the scroll cost) and **`[Scan]`**
+  (Find Music in Drive: files read, folders found and offered, time taken).
 
 ## Large files — never whole-read
 
-Use `search` + targeted ranges: `Services/AudioPlayerService.swift` (~97KB),
-`Views/AlbumDetailView.swift` (~96KB), `Views/NowPlayingView.swift` (~83KB),
-`Views/LibraryView.swift` (~85KB), `Views/LibraryArrange.swift` (~75KB),
-`Views/AlbumDetailView+EditMode.swift` (~83KB — inline edit mode lives here
-as an `extension AlbumDetailView`; its `@State` stays in the main file),
-`Utilities/FieldAnalysis.swift` (~48KB — the launch overlay's pipeline; the
-stages are separable, so read the one you need). `Shaders/GlassLogoData.h`
+Use `search` + targeted ranges (sizes as of 2026-12-15):
+`Views/LibraryView.swift` (~117KB), `Services/AudioPlayerService.swift`
+(~108KB), `Views/AlbumDetailView.swift` (~108KB), `Views/NowPlayingView.swift`
+(~89KB), `Views/AlbumDetailView+EditMode.swift` (~87KB — inline edit mode lives
+here as an `extension AlbumDetailView`; its `@State` stays in the main file),
+`Views/LibraryArrange.swift` (~83KB), `Utilities/FieldAnalysis.swift` (~48KB —
+the launch overlay's pipeline; the stages are separable, so read the one you
+need), `Services/GoogleDriveService.swift` (~45KB). `Shaders/GlassLogoData.h`
 (~380KB) is generated by `tools/glasslogo/bake.py` — never read or edit it.
 
 ## Docs layout
@@ -164,6 +179,8 @@ stages are separable, so read the one you need). `Shaders/GlassLogoData.h`
   (**README only — never encode `AGENTS.md`; it is auto-loaded every session**).
 - `AGENTS.md` (this file) — slim always-on context. Keep it terse: rules and
   pointers here, reasoning and history in a skill.
+- `DESIGN.md` — the design language (Clearcoat): tokens up top, reasoning
+  below, in Google's DESIGN.md format. Its kit is `Utilities/Clearcoat.swift`.
 - `CLAUDE.md` — symlink to this file (vanilla Claude Code compatibility).
 - `.omp/skills/<name>/SKILL.md` — the skills in the table above, loaded on
   demand via `skill://<name>`.

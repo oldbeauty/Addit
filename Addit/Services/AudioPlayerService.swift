@@ -357,6 +357,74 @@ final class AudioPlayerService {
         if isPlaying { pause() } else { play() }
     }
 
+    /// Re-sort a queue drawn from `album` into the album's order as it stands
+    /// now: the playing track carries on, and only its place in the list moves.
+    ///
+    /// A song link adds its album and starts the song at once, with the tracks
+    /// numbered by file name. The album's own order (`.addit-data`) arrives
+    /// moments later, when its page syncs and renumbers them. The queue is the
+    /// tracks as they stood when play began, so without this the songs after
+    /// the shared one followed the file names. An album reordered on another
+    /// phone while it plays here comes in through the same sync.
+    ///
+    /// Only a queue that's still the album, in order, follows. Shuffled, or with
+    /// queued songs spliced in at a boundary, it's the listener's order now —
+    /// though shuffle off goes back to the new order, read from `originalQueue`.
+    func followAlbumOrder(of album: Album) {
+        let albumID = album.persistentModelID
+        guard !originalQueue.isEmpty,
+              originalQueue.allSatisfy({ $0.album?.persistentModelID == albumID })
+        else { return }
+        let ids = { (tracks: [Track]) in tracks.map(\.googleFileId) }
+        let reordered = originalQueue.sorted { $0.trackNumber < $1.trackNumber }
+        guard ids(reordered) != ids(originalQueue) else { return }
+        let wasInAlbumOrder = !isShuffleOn && ids(queue) == ids(originalQueue)
+        originalQueue = reordered
+        guard wasInAlbumOrder,
+              let playingId = currentTrack?.googleFileId,
+              let newIndex = reordered.firstIndex(where: { $0.googleFileId == playingId })
+        else { return }
+
+        #if DEBUG
+        print("[Q] followAlbumOrder album=\"\(album.name)\" currentIndex=\(currentIndex)→\(newIndex) queueLen=\(reordered.count) loading=\(isLoadingTrack) armed=\(isGaplessTransition)")
+        #endif
+        queue = reordered
+        currentIndex = newIndex
+        restageFollowerAfterReorder()
+        // What was fetched ahead was the old order's. Mid-load, leave it: the
+        // track's own start fetches ahead from the new order, and fetching now
+        // would only compete with the download the listener is waiting on.
+        if !isLoadingTrack { prefetchUpcoming() }
+    }
+
+    /// The follower is staged by slot as well as by song (`nextTrackIndex`), and
+    /// a reorder moves the slots even when the follower stays the same song.
+    /// `rebuildGaplessIfNeeded` calls that a match and keeps the old slot, so
+    /// the boundary would land `currentIndex` on the wrong row.
+    private func restageFollowerAfterReorder() {
+        let desired = desiredNextTrack()
+        let sameFollower = desired?.track.googleFileId == nextScheduledTrackID
+            && (desired?.fromUserQueue ?? false) == nextIsFromUserQueue
+        if sameFollower, let desired, nextAudioFile != nil, nextTrackIndex != nil {
+            // Staged, maybe armed: the same file either way, so only the slot
+            // changes and the engine is left alone, as in the rebuild's re-stamp.
+            nextTrackIndex = desired.idx
+        } else if isGaplessTransition {
+            // A different song armed in the last half second: the same rare,
+            // briefly audible path as any queue change that late.
+            replaceCurrentScheduling()
+        } else {
+            // Not staged yet (a preload in flight holds the old slot), or a
+            // different song: preload again, which the engine never sees. While
+            // the playing track is still loading there's nothing to redo — its
+            // start stages the follower from the new order.
+            clearGaplessState()
+            if !isLoadingTrack {
+                scheduleNextTrackGapless(afterGeneration: scheduleGeneration)
+            }
+        }
+    }
+
     /// Drop every reference to `trackIds` from the player's queues.
     ///
     /// **Call this before deleting the records, while they are still valid.**

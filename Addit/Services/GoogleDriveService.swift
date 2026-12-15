@@ -8,8 +8,12 @@ final class GoogleDriveService: CloudDriveService {
     let supportsComments = true
     let supportsStarred = true
     let supportsCommenterRole = true
+    let supportsMusicScan = true
 
     private let session = CloudSession()
+    /// "My Drive"'s own ID, asked for once: audio sitting loose at the top of
+    /// a drive is found in it, and the drive itself isn't an album to offer.
+    @ObservationIgnored private var driveRootId: String?
     private let baseURL = Constants.driveAPIBase
 
     func listFolders(pageToken: String? = nil) async throws -> DriveFileListResponse {
@@ -31,20 +35,19 @@ final class GoogleDriveService: CloudDriveService {
     }
 
     func listSubfolders(inFolder folderId: String) async throws -> DriveFileListResponse {
-        let query = "'\(folderId)' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        let query = "\(Self.queryLiteral(folderId)) in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
         return try await listFiles(query: query, pageSize: 100, orderBy: "name",
                                    fields: "files(id,name,mimeType,size,parents,ownedByMe,modifiedTime,capabilities/canEdit,capabilities/canAddChildren),nextPageToken")
     }
 
     func searchFolders(query searchText: String) async throws -> DriveFileListResponse {
-        let escaped = searchText.replacingOccurrences(of: "'", with: "\\'")
-        let query = "mimeType='application/vnd.google-apps.folder' and trashed=false and name contains '\(escaped)'"
+        let query = "mimeType='application/vnd.google-apps.folder' and trashed=false and name contains \(Self.queryLiteral(searchText))"
         return try await listFiles(query: query, pageSize: 50, orderBy: "name",
                                    fields: "files(id,name,mimeType,size,parents,ownedByMe,modifiedTime,capabilities/canEdit,capabilities/canAddChildren),nextPageToken")
     }
 
     func listAudioFiles(inFolder folderId: String, pageToken: String? = nil) async throws -> DriveFileListResponse {
-        let query = "'\(folderId)' in parents and (mimeType contains 'audio/' or mimeType = 'video/mp4') and trashed=false"
+        let query = "\(Self.queryLiteral(folderId)) in parents and (mimeType contains 'audio/' or mimeType = 'video/mp4') and trashed=false"
         let page = try await listFiles(query: query, pageToken: pageToken, pageSize: 1000, orderBy: "name")
         // The query is broad on purpose; `isAudio` is what decides, the same
         // rule OneDrive's listing applies — MIDI is `audio/` too.
@@ -52,7 +55,7 @@ final class GoogleDriveService: CloudDriveService {
     }
 
     func findCoverImage(inFolder folderId: String) async throws -> DriveItem? {
-        let query = "'\(folderId)' in parents and mimeType contains 'image/' and trashed=false"
+        let query = "\(Self.queryLiteral(folderId)) in parents and mimeType contains 'image/' and trashed=false"
         let response = try await listFiles(query: query, pageSize: 100, orderBy: "name")
         // Only match files named exactly "cover" (any extension: cover.jpg, cover.png, etc.)
         return response.files.first { item in
@@ -76,8 +79,7 @@ final class GoogleDriveService: CloudDriveService {
     }
 
     func findFile(named fileName: String, inFolder folderId: String) async throws -> DriveItem? {
-        let escaped = fileName.replacingOccurrences(of: "'", with: "\\'")
-        let query = "'\(folderId)' in parents and name = '\(escaped)' and trashed=false"
+        let query = "\(Self.queryLiteral(folderId)) in parents and name = \(Self.queryLiteral(fileName)) and trashed=false"
         let response = try await listFiles(query: query, pageSize: 1)
         return response.files.first
     }
@@ -139,7 +141,7 @@ final class GoogleDriveService: CloudDriveService {
     }
 
     func listAllFilesInFolder(_ folderId: String) async throws -> DriveFileListResponse {
-        let query = "'\(folderId)' in parents and trashed=false"
+        let query = "\(Self.queryLiteral(folderId)) in parents and trashed=false"
         return try await listFiles(query: query, pageSize: 1000, orderBy: "name")
     }
 
@@ -155,7 +157,7 @@ final class GoogleDriveService: CloudDriveService {
     func listWatchedChildren(ofFolders folderIds: [String]) async throws -> [String: [FolderChild]] {
         guard !folderIds.isEmpty else { return [:] }
         let parents = folderIds
-            .map { "'\($0.replacingOccurrences(of: "'", with: "\\'"))' in parents" }
+            .map { "\(Self.queryLiteral($0)) in parents" }
             .joined(separator: " or ")
         let query = "(\(parents)) and trashed = false and (mimeType = '\(DriveItem.folderMimeType)'"
             + " or mimeType contains 'audio/' or mimeType = 'video/mp4')"
@@ -396,8 +398,7 @@ final class GoogleDriveService: CloudDriveService {
     }
 
     func findOrCreateFolder(named name: String, inParent parentId: String) async throws -> DriveItem {
-        let escaped = name.replacingOccurrences(of: "'", with: "\\'")
-        let query = "'\(parentId)' in parents and name = '\(escaped)' and mimeType = 'application/vnd.google-apps.folder' and trashed=false"
+        let query = "\(Self.queryLiteral(parentId)) in parents and name = \(Self.queryLiteral(name)) and mimeType = 'application/vnd.google-apps.folder' and trashed=false"
         let response = try await listFiles(query: query, pageSize: 1)
         if let existing = response.files.first {
             return existing
@@ -787,7 +788,70 @@ final class GoogleDriveService: CloudDriveService {
         try validateResponse(response)
     }
 
+    // MARK: - Finding music
+
+    func listAudioEverywhere(pageToken: String?) async throws -> DriveFileListResponse {
+        // `listAudioFiles`' test without its folder. No `corpora`: the
+        // default is the account's own files and what's shared with it.
+        let query = "(mimeType contains 'audio/' or mimeType = 'video/mp4') and trashed=false"
+        return try await listFiles(query: query, pageToken: pageToken, pageSize: 1000,
+                                   orderBy: "modifiedTime desc",
+                                   fields: "nextPageToken,files(id,name,mimeType,parents,modifiedTime)")
+    }
+
+    func musicFolder(id: String) async throws -> MusicFolderInfo? {
+        // Not knowing the root only risks offering it; it mustn't lose the
+        // folder being asked about.
+        if let root = try? await rootId(), root == id { return nil }
+        let token = try await getToken()
+        var components = URLComponents(string: "\(baseURL)/files/\(id)")!
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: "id,name,mimeType,trashed,ownedByMe,shared,owners(displayName),capabilities/canEdit,capabilities/canAddChildren"),
+            URLQueryItem(name: "supportsAllDrives", value: "true")
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await session.data(for: request)
+        try validateResponse(response)
+        let found = try JSONDecoder().decode(MusicFolderMetadata.self, from: data)
+        guard found.mimeType == DriveItem.folderMimeType, found.trashed != true else { return nil }
+        // A shared drive's folders aren't anyone's: `ownedByMe` is false and
+        // there are no owners, so they read as shared with you, from nobody.
+        let ownedByMe = found.ownedByMe ?? false
+        return MusicFolderInfo(
+            folder: DriveItem(
+                id: found.id, name: found.name, mimeType: found.mimeType, size: nil, parents: nil,
+                capabilities: found.capabilities, ownedByMe: found.ownedByMe, modifiedTime: nil,
+                description: nil
+            ),
+            isSharedWithMe: !ownedByMe,
+            isSharedByMe: ownedByMe && found.shared == true,
+            ownerName: ownedByMe ? nil : found.owners?.first?.displayName
+        )
+    }
+
+    private func rootId() async throws -> String {
+        if let driveRootId { return driveRootId }
+        let root = try await getFileMetadata(fileId: "root")
+        driveRootId = root.id
+        return root.id
+    }
+
     // MARK: - Private
+
+    /// A value as a Drive query string literal: quoted, with Drive's escapes
+    /// for a backslash and then a quote (the other order would double the
+    /// backslash the quote's escape adds). Every value in a `q` goes through
+    /// this, names a user typed and IDs alike, so none can close its quotes and
+    /// add a clause of its own (CASA 5.1). The quote-only escaping this replaced
+    /// let a name ending in a backslash do exactly that.
+    nonisolated static func queryLiteral(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        return "'\(escaped)'"
+    }
 
     private func listFiles(query: String, pageToken: String? = nil,
                            pageSize: Int = 100, orderBy: String? = nil,
@@ -925,4 +989,21 @@ enum DriveError: LocalizedError {
         case .serverError(let code): return "Server error (\(code))"
         }
     }
+}
+
+/// What `musicFolder(id:)` asks Drive about a folder Find Music in Drive found.
+private struct MusicFolderMetadata: Decodable {
+    struct Owner: Decodable {
+        let displayName: String?
+    }
+
+    let id: String
+    let name: String
+    let mimeType: String
+    let trashed: Bool?
+    let ownedByMe: Bool?
+    /// Shared with anyone at all, by whoever owns it.
+    let shared: Bool?
+    let owners: [Owner]?
+    let capabilities: DriveCapabilities?
 }

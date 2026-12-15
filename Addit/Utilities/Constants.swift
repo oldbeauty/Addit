@@ -12,6 +12,12 @@ enum Constants {
     static let driveAPIBase = "https://www.googleapis.com/drive/v3"
     static let driveScope = "https://www.googleapis.com/auth/drive"
 
+    /// Google hasn't finished verifying the OAuth client, so its sign-in opens
+    /// on "Google hasn't verified this app" first. The heads-up before
+    /// Google's screens (`GoogleHeadsUp`) says how to get past it. Set false
+    /// the day Google approves Addit, and the card drops that step.
+    static let googleReviewPending = true
+
     // MARK: - Microsoft / OneDrive
     // Azure app registration (portal.azure.com → App registrations).
     // Replace with the real Application (client) ID once registered.
@@ -65,10 +71,18 @@ enum AppStorageKey {
     /// (whether to show the library or the sign-in screen).
     static let usesLocalOnly = "usesLocalOnly"
 
-    /// The first-run intro has been read to its last card. Written by
-    /// `ContentView`, which presents it; cleared by the debug-only replay row
-    /// in Developer settings (`SettingsView.swift`).
-    static let hasSeenWelcomeIntro = "hasSeenWelcomeIntro"
+    /// The library has had its first look: Find Music in Drive was offered
+    /// on a new, empty library, or the library was first seen with albums
+    /// already in it (unless a shared link put them there: that holds the
+    /// first look for later, `LibraryView.firstRunOwed`). Written by
+    /// `LibraryView`, which offers it; cleared by Developer settings' Replay
+    /// First Run (`SettingsView.swift`).
+    static let hasOfferedMusicScan = "hasOfferedMusicScan"
+
+    /// Developer settings asked to see the first run again, over whatever is
+    /// in the library. `LibraryView` opens Find Music in Drive as on a first
+    /// run and clears it.
+    static let replaysFirstRun = "replaysFirstRun"
 
     /// The sign-in screen is up because Developer settings asked to see it
     /// again, not because nobody is signed in. `ContentView` shows it in

@@ -25,12 +25,6 @@ private struct DriveAccessPopup: View {
     @State private var isAsking = false
     @State private var outcome: GoogleAuthService.DriveAccessOutcome?
 
-    /// Google's own words for the scope, so the line here is the line there.
-    private static let scopeLine = "See, edit, create, and delete all of your Google Drive files"
-    /// Google's checkbox blue — this row is a picture of their screen, not a
-    /// control of ours, so it wears their colour rather than the accent.
-    private static let googleBlue = Color(red: 0x1A / 255, green: 0x73 / 255, blue: 0xE8 / 255)
-
     private var isSignedOut: Bool { request.reason == .signedOut }
 
     private var title: String {
@@ -53,71 +47,39 @@ private struct DriveAccessPopup: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                StorageSourceLogo(source: .googleDrive, scale: 2.6)
-                    .padding(.bottom, 6)
+        VStack(alignment: .leading, spacing: 0) {
+            StorageSourceLogo(source: .googleDrive, scale: 36 / StorageSourceLogo.footprint(.googleDrive).height)
+                .padding(.bottom, 18)
 
-                Text(title)
-                    .font(.uiTitle3.weight(.semibold))
+            Text(title)
+                .typeRole(.title)
+                .fixedSize(horizontal: false, vertical: true)
 
-                Text(copy)
-                    .font(.uiSubheadline)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contentTransition(.opacity)
+            Text(copy)
+                .typeRole(.subhead)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+                .padding(.top, 8)
 
-                Text(isSignedOut ? "If Google asks, keep this ticked:" : "On Google's screen, tick this:")
-                    .font(.uiFootnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 6)
+            Text(isSignedOut ? "If Google asks, keep this ticked:" : "On Google's screen, tick this:")
+                .typeRole(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.top, 20)
 
-                consentRow
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 22)
-            .padding(.bottom, 18)
+            DriveConsentRow()
+                .padding(.top, 10)
 
-            HStack(spacing: 0) {
+            VStack(spacing: 2) {
+                Button(isSignedOut ? "Sign in" : "Go to Google") { ask() }
+                    .buttonStyle(Clearcoat.PrimaryButton(accent: themeService.accentColor))
                 Button("Not now") { authService.dismissDriveAccessRequest() }
-                    .font(.uiSubheadline)
-                    .foregroundStyle(.secondary)
-
-                Spacer(minLength: 12)
-
-                Button(isSignedOut ? "Sign In" : "Go to Google") { ask() }
-                    .buttonStyle(WelcomeAdvanceStyle(accent: themeService.accentColor))
+                    .buttonStyle(Clearcoat.QuietButton())
             }
             .disabled(isAsking)
-            .padding(.horizontal, 20)
-            .frame(height: 52)
+            .padding(.top, 28)
         }
-        .frame(width: 290)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(GlassRim(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.30), radius: 24, y: 8)
-        .animation(.snappy(duration: 0.2), value: outcome)
-    }
-
-    /// The box to tick, drawn as Google draws it.
-    private var consentRow: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "checkmark.square.fill")
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, Self.googleBlue)
-                .font(.system(size: 20))
-            Text(Self.scopeLine)
-                .font(.uiFootnote)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.scopeLine)
+        .animation(Clearcoat.snappy, value: outcome)
     }
 
     private func ask() {
@@ -143,24 +105,16 @@ private struct DriveAccessPromptModifier: ViewModifier {
     @Environment(CloudAuthCoordinator.self) private var authService
 
     func body(content: Content) -> some View {
-        content.overlay {
-            // Same shape as `WelcomeIntroModifier`.
-            ZStack {
-                if let request = authService.driveAccessRequest {
-                    Color.black.opacity(0.35)
-                        .ignoresSafeArea()
-                        // Not a dismiss target: the way out is "Not now",
-                        // said on purpose, because out is a library that
-                        // doesn't work.
-                        .onTapGesture {}
-
-                    DriveAccessPopup(request: request)
-                        // A new account is a new question, not the old card
-                        // still saying "still unticked".
-                        .id(request.id)
-                }
+        // A tray (`DESIGN.md`). Its scrim is not a dismiss target: the way
+        // out is "Not now", said on purpose, because out is a library that
+        // doesn't work.
+        content.clearcoatTray(isPresented: authService.driveAccessRequest != nil) {
+            if let request = authService.driveAccessRequest {
+                DriveAccessPopup(request: request)
+                    // A new account is a new question, not the old card
+                    // still saying "still unticked".
+                    .id(request.id)
             }
-            .animation(.snappy(duration: 0.2), value: authService.driveAccessRequest)
         }
     }
 }
@@ -170,5 +124,39 @@ extension View {
     /// without Drive. See `GoogleAuthService.driveAccessRequest`.
     func driveAccessPrompt() -> some View {
         modifier(DriveAccessPromptModifier())
+    }
+}
+
+/// The Drive box on Google's consent screen, with Google's own words for it,
+/// so the line here is the line there. Drawn in our ink, not Google's blue —
+/// nothing we draw is blue (`DESIGN.md`) — as a surface inside the tray.
+/// Shared by the card that catches a missed box (`DriveAccessPopup`) and the
+/// one that says to tick it before Google asks (`GoogleHeadsUp`), so the two
+/// can't show different boxes.
+struct DriveConsentRow: View {
+    /// Google's own words for the scope, so the line here is the line there.
+    static let scopeLine = "See, edit, create, and delete all of your Google Drive files"
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(.white)
+                .frame(width: 20, height: 20)
+                .overlay {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.black)
+                }
+            Text(Self.scopeLine)
+                .typeRole(.footnote)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Clearcoat.surface,
+                    in: RoundedRectangle(cornerRadius: Clearcoat.insetRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.scopeLine)
     }
 }

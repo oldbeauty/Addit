@@ -44,6 +44,31 @@ thread** regardless of screen state.
 - **Already in Phase 2** (rare): fall back to `replaceCurrentScheduling`, which
   does the `stop()` rebuild dance with the brief audible pause.
 
+### The album's order changing under its queue (`followAlbumOrder`)
+
+The queue is the `Track`s as they stood when play began; renumbering the album
+doesn't move it. `followAlbumOrder(of:)` re-sorts it, called by the album
+page's sync once `.addit-data`'s order is applied (`syncAdditMetadata`). A
+song link needs it: `ContentView` adds the album and starts the song before
+the page has read the order, with the tracks numbered by file name, so the
+songs after the shared one used to follow the file names (2026-12-12).
+
+- Only a queue drawn from that album, unshuffled and with nothing spliced in,
+  follows. Otherwise only `originalQueue` takes the new order, which is what
+  shuffle-off goes back to.
+- The playing track carries on; `currentIndex` moves to its new row.
+- The follower is **re-stamped, not compared**: `nextTrackIndex` is a slot, and
+  a reorder moves slots even when the follower is the same song.
+  `rebuildGaplessIfNeeded` no-ops on a matching ID and would leave the boundary
+  landing `currentIndex` on the wrong row. Same follower staged → new slot,
+  engine untouched; a different one armed → `replaceCurrentScheduling`;
+  otherwise cancel and preload again — except mid-load, when the track's own
+  start stages the follower from the new order.
+- Fetching ahead restarts from the new order, but not mid-load, where it would
+  compete with the download the listener is waiting on.
+- Edit mode calls it too, from `finishEditing()` — reached only by a save that
+  went through — so a reorder saved while the album plays is what plays next.
+
 ## `PlaybackAnchor` — atomic snapshot (do not split)
 
 `currentAudioFile`, `seekFrameOffset`, `playerTimeOffset` are bundled into one

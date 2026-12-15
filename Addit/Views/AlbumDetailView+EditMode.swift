@@ -751,6 +751,11 @@ extension AlbumDetailView {
         }
         editedTrackNames = [:]
         editRenameTarget = nil
+        // Only ever reached by a save that went through, so the numbers are
+        // the album's order now: a queue playing it follows straight away,
+        // not at the page's next sync. A save that changed no order is a
+        // no-op there.
+        playerService.followAlbumOrder(of: album)
     }
 
     func saveEdits() async {

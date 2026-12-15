@@ -1,6 +1,6 @@
 ---
 name: cloud-services
-description: How Addit talks to Google Drive and OneDrive and keeps working when that goes badly — which Google sessions are accepted (the drive-scope gate and the Drive-access card), keeping the session through an offline launch, CloudSession (never reusing a dead connection), resumable Drive uploads, background transfers (TransferService, ActivityRing, adding tracks from edit mode), and removed albums (the sync's gone check, keeping a copy from the phone's downloads). READ THIS before editing GoogleAuthService, CloudAuthCoordinator, DriveAccessPrompt, the request or upload code in GoogleDriveService/OneDriveService, TransferService, AlbumDetailView's sync, or AlbumDetailView+KeepCopy.
+description: How Addit talks to Google Drive and OneDrive and keeps working when that goes badly — which Google sessions are accepted (the drive-scope gate, the Drive-access card, and the heads-up before Google's screens), finding music across a drive (listAudioEverywhere, MusicFolderScan), keeping the session through an offline launch, CloudSession (never reusing a dead connection), resumable Drive uploads, background transfers (TransferService, ActivityRing, adding tracks from edit mode), and removed albums (the sync's gone check, keeping a copy from the phone's downloads). READ THIS before editing GoogleAuthService, CloudAuthCoordinator, DriveAccessPrompt, GoogleHeadsUp, MusicFolderScan, the request or upload code in GoogleDriveService/OneDriveService, TransferService, AlbumDetailView's sync, or AlbumDetailView+KeepCopy.
 ---
 
 # Cloud services (Addit)
@@ -20,7 +20,7 @@ sign-in succeeds whether or not it gets ticked. Taking that session let people
 into a library where nothing played and no cover loaded (2026-09-28, when the
 move to production had everyone sign in again). So a session without Drive is
 never adopted; it becomes `driveAccessRequest` (`.unticked`), and
-`DriveAccessPrompt.swift` draws a card over whatever is on screen that sends
+`DriveAccessPrompt.swift` raises a tray over whatever is on screen that sends
 the user back to Google for that one permission (`addScopes`: same account, no
 chooser).
 
@@ -32,6 +32,22 @@ accounts list but not the keychain). **Never a network error**:
 `isLostSession` is deliberately narrow, because being offline fails the same
 calls. "Not now" keeps the session of an account that has a library here, so
 the next launch asks again, but signs out a first sign-in abandoned half-way.
+
+**Before Google, a heads-up** (`GoogleHeadsUp.swift`, 2026-12-11): a tray
+(`clearcoatTray`, `DESIGN.md`) rising from the bottom when the Google tile (or Add Account → Google) is tapped on a phone with no
+Google account yet, or during Developer settings' sign-in replay. It names
+the two Google screens a first sign-in goes wrong on and neither is Addit's
+to change: "Google hasn't verified this app" (tap Advanced, then Go to
+Addit) while `Constants.googleReviewPending` is true — set it false the day
+Google approves — and the Drive box, drawn by the same `DriveConsentRow` as
+the card above, so the two can't show different boxes. The card above is
+still the backstop; this is so the box isn't missed in the first place.
+Shown once per phone, not per account: someone adding a third account has
+been through it. From the library it's lifted clear of the mini player
+(`clearance: NowPlayingPill.overlayHeight`): the pill is drawn over the
+library, so a tray the library puts at the bottom would sit under it with
+its buttons hidden. The Drive card is a tray too, but it's attached at
+`ContentView`'s root, above the pill, so it needs none.
 
 ## An offline launch keeps the session
 
@@ -57,7 +73,9 @@ after it wait out the full 60 seconds, which left the page's loaders spinning.
 On a timeout or a lost connection, `CloudSession` retires the whole session and
 the next request opens a fresh one. It never retries anything itself: whether a
 request can be sent again is the caller's decision. It has `URLSession`'s method
-names, so a service swaps the type and no call site changes.
+names, so a service swaps the type and no call site changes. Its sessions are
+`.ephemeral` (2026-12-12): no response or cookie of a drive's is written to
+disk by the network layer (`skill://security`).
 
 Downloads have a shorter fuse: `CloudSession.download` caps the request's
 timeout at `downloadStallTimeout` (20 s), so a file that stops arriving fails as
@@ -84,6 +102,52 @@ and MD5, after killing a 24.7 MB upload part-way.
 Progress comes from a per-task `URLSessionTaskDelegate`
 (`createFile(…onProgress:)`). OneDrive's uploads go through `authorizedRequest`,
 which has no progress hook, so they report once per file, and they don't resume.
+
+## Finding music across a drive
+
+Find Music in Drive (`FindMusicView`, `skill://first-run`) asks the
+drive for every audio file the account can see, its own and what's shared
+with it, newest change first (`listAudioEverywhere`: `listAudioFiles`' type
+test with no folder, 1,000 a page), and groups them by the folder they sit
+in: a folder with songs directly inside is what Addit adds as an album.
+`MusicFolderScan` runs it:
+
+- **Shown as it arrives.** Counts climb a page at a time; folders are looked
+  up (`musicFolder(id:)`: name, whose, shared, in the trash?) as they're
+  first seen, which is newest first, so the list is in order as it grows and
+  no row moves. Four lookups at a time, to keep a big drive moving and stay
+  clear of the per-user rate limit; a lookup that fails loses one row
+  (`try?`), not the list.
+- **Bounded.** Ten pages (10,000 files) and 150 folders. Newest first, so
+  what's left unread is the oldest audio, and the sheet says so and points
+  at Choose a Folder.
+- **Not offered:** the drive's own root ("My Drive", asked for once and
+  cached; not knowing it only risks offering it), anything in the trash, and
+  a folder whose files are shared with you but which isn't (Drive 404s it).
+  `.mp4` files aren't counted: Drive labels some `.m4a`s `video/mp4`, which
+  is why albums take that type, but an `.mp4` is nearly always video.
+- **Stopped isn't failed, and only the latest run speaks** (2026-12-12). The
+  first cut showed "Couldn't read your Drive" over a search still running:
+  a stopped request comes back as `URLError.cancelled`, not a
+  `CancellationError`, so it fell through to the failure branch, and nothing
+  kept a replaced run from writing over the current one. Now every
+  cancellation is silent, and a run writes only while it's the latest
+  (`generation`).
+- **A page is asked for again** after a passing failure: a dropped or
+  timed-out connection, 429, 5xx, a 401 from a token that expired on the
+  way, or a 403 (Drive sends its per-user rate limit as one as often as a
+  429). It waits 1, 2, then 4 s, then fails. The first request of a launch
+  meets all of these most. Until a folder turns up, the sheet is a wait
+  (`LoadingIndicator`, "Gathering your folders", songs read so far), so the
+  retries look like loading, not failing.
+- **OneDrive is off** (`supportsMusicScan = false`): Graph's search matches
+  names, not file types, so finding every song needs a different approach,
+  worked out on a real OneDrive first. Its empty state offers Choose a Folder
+  instead, and + has no Find Music entry.
+
+The search is the same Drive access the app already has, read from the phone
+straight to Google; the sheet says Addit has no servers, because "an app
+just read my whole Drive" is the question anyone should ask.
 
 ## Background transfers
 

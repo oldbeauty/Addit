@@ -81,9 +81,10 @@ private struct DeveloperSettingsView: View {
     /// which scheme to operate on without an extra prop drill.
     @State private var editingScheme: ColorScheme? = nil
     #if DEBUG
-    /// Debug only, so the once-ever intro can be looked at more than once
-    /// while its copy is still being written.
-    @AppStorage(AppStorageKey.hasSeenWelcomeIntro) private var hasSeenWelcomeIntro = false
+    /// Debug only, so the first run — Find Music in Drive opening by itself
+    /// on a new library — can be seen again over a library that isn't new.
+    @AppStorage(AppStorageKey.hasOfferedMusicScan) private var hasOfferedMusicScan = false
+    @AppStorage(AppStorageKey.replaysFirstRun) private var replaysFirstRun = false
     /// The sign-in screen over the library, sessions untouched. It needs no
     /// way back from here: every exit from that screen ends it, and "just use
     /// local" is always one of them (`SignInView`).
@@ -136,11 +137,13 @@ private struct DeveloperSettingsView: View {
                 NavigationLink("Cache Inspector") {
                     CacheInspectorView()
                 }
-                Button("Replay Welcome Intro") {
-                    hasSeenWelcomeIntro = false
+                // The heads-up before Google's screens is Replay Sign-In's:
+                // it shows during a replay as before a first account.
+                Button("Replay First Run") {
                     closeSettings()
+                    hasOfferedMusicScan = false
+                    replaysFirstRun = true
                 }
-                .disabled(!hasSeenWelcomeIntro)
                 Button("Replay Sign-In") {
                     closeSettings()
                     replaysSignIn = true

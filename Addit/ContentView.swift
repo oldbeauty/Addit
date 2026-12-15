@@ -17,18 +17,12 @@ struct ContentView: View {
     /// cloud session. Sticky, so a relaunch doesn't dump the user back on the
     /// sign-in screen; the account menu is still how you sign in later.
     @AppStorage(AppStorageKey.usesLocalOnly) private var usesLocalOnly = false
-    /// The first-run intro has been read through to its last card.
-    @AppStorage(AppStorageKey.hasSeenWelcomeIntro) private var hasSeenWelcomeIntro = false
-    @State private var showWelcomeIntro = false
     /// Developer settings' Replay Sign-In: the sign-in screen in the library's
     /// place, sessions untouched.
     @AppStorage(AppStorageKey.replaysSignIn) private var replaysSignIn = false
 
     /// Whether the library — as opposed to the splash or the sign-in screen —
-    /// is the branch on screen. Named rather than inlined because the intro's
-    /// trigger has to agree with `body` about this exactly: a copy of the
-    /// condition would eventually drift, and the failure it drifts into is the
-    /// intro appearing over the loading splash.
+    /// is the branch on screen.
     private var isShowingLibrary: Bool {
         !authService.isRestoringSession
             && !authService.isSwitchingAccount
@@ -109,13 +103,12 @@ struct ContentView: View {
                 PreparingLinkOverlay()
             }
         }
-        // First run. Attached here with the other overlays and above `.tint`
-        // so the card's accent button reads the themed tint, not the system's.
-        .welcomeIntro(isPresented: $showWelcomeIntro) { hasSeenWelcomeIntro = true }
-        // After the intro, so it lands on top of it: a Google sign-in with the
-        // Drive box unticked is the more urgent of the two. Here rather than
-        // on the sign-in screen because the box can be missed from the
-        // library too — adding an account, switching, or a relaunch.
+        // A Google sign-in with the Drive box unticked. Here rather than on
+        // the sign-in screen because the box can be missed from the library
+        // too — adding an account, switching, or a relaunch. (The first run
+        // is the library's own: Find Music in Drive, opened on a new, empty
+        // library — `LibraryView`. It used to be a four-card intro here, over
+        // everything, an album opened from a shared link included.)
         .driveAccessPrompt()
         // A removed album's copy going to an account that wasn't in use: the
         // switch to it rebuilt this screen and took the album's page, so the
@@ -124,14 +117,6 @@ struct ContentView: View {
             get: { transfers.keepCopyAwaitingFolder },
             set: { transfers.keepCopyAwaitingFolder = $0 }
         ))
-        // Watches the whole condition, not just arrival at the library, so
-        // clearing the flag from Settings brings the intro back without a
-        // relaunch. `initial: true` covers the launch that restores a session,
-        // where the library can be the first branch drawn with no change to
-        // observe.
-        .onChange(of: isShowingLibrary && !hasSeenWelcomeIntro, initial: true) { _, due in
-            if due { showWelcomeIntro = true }
-        }
         .tint(themeService.accentColor)
         // Default UI font for any text without an explicit .font() — routes
         // through the same appFamily knob as the ui* tokens (Phosphor.swift).

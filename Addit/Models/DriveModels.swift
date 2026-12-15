@@ -71,6 +71,19 @@ struct DriveItem: Codable, Identifiable, Hashable {
     }
 }
 
+/// A folder Find Music in Drive found songs in: what its row says, and what
+/// adding it as an album needs (`folder` — its ID, name, and whether this
+/// account can edit it, which is all `AlbumImporter.insert` reads).
+struct MusicFolderInfo: Hashable {
+    let folder: DriveItem
+    /// Someone else's, shared with this account (or a shared drive's).
+    let isSharedWithMe: Bool
+    /// This account's own, shared with other people.
+    let isSharedByMe: Bool
+    /// Whose it is, when it isn't this account's and the drive says.
+    let ownerName: String?
+}
+
 struct DriveCapabilities: Codable, Hashable {
     let canEdit: Bool?
     let canAddChildren: Bool?

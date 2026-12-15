@@ -2298,6 +2298,11 @@ struct AlbumDetailView: View {
             tracks: allTracks.sorted { $0.trackNumber < $1.trackNumber }
         )
 
+        // A queue playing this album follows the order just applied. That's how
+        // a song link's queue, built from file names before this order was read,
+        // comes right (`followAlbumOrder`).
+        playerService.followAlbumOrder(of: album)
+
         // Cache tracklist for instant display on next visit
         album.cachedTracklist = metadata?.tracklist ?? []
     }

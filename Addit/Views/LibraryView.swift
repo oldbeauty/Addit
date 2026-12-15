@@ -3,12 +3,16 @@ import SwiftData
 import UIKit
 import UniformTypeIdentifiers
 
-/// A screen the library's navigation stack pushes: an album, or tracking.
-/// One path for both, so an album opened from tracking sits on top of it and
-/// back returns there, and both arrive with the same flat slide.
+/// A screen the library's navigation stack pushes: an album, tracking, or Find
+/// Music in Drive. One path for all, so an album opened from tracking sits on
+/// top of it and back returns there, and all arrive with the same flat slide.
 enum LibraryRoute: Hashable {
     case album(Album)
     case tracking
+    /// A first look a shared link held back (`LibraryView.firstRunOwed`),
+    /// pushed when the mini player is up: pages keep it in front, where the
+    /// usual sheet would cover it.
+    case findMusic
 }
 
 struct LibraryView: View {
@@ -23,6 +27,7 @@ struct LibraryView: View {
     @Environment(AlbumArtService.self) var albumArtService
     @Environment(AudioCacheService.self) private var cacheService
     @Environment(FolderWatchService.self) private var folderWatch
+    @Environment(ShareLinkService.self) private var shareLinks
     @Query(sort: \Album.displayOrder) var albums: [Album]
     @Query(sort: \LibraryFolder.displayOrder) var folders: [LibraryFolder]
     /// Arrange mode, folders and the drag between them — see
@@ -35,9 +40,31 @@ struct LibraryView: View {
     @State var folderNameDraft = ""
     @State var showFolderRename = false
     @State private var showAddAlbum = false
-    /// The album Add Existing just added, to take you to once its sheet is
-    /// down (`revealAddedAlbum`).
+    /// The album Add Existing or Find Music in Drive just added, to take you
+    /// to once its sheet is down (`revealAddedAlbum`).
     @State private var albumToReveal: Album?
+    /// Find Music in Drive (`FindMusicView`): from +, from the empty state,
+    /// or by itself as a new library's first look (`firstRunDue`).
+    @State private var showFindMusic = false
+    /// This showing is the first run's: it says Skip, and closing it records
+    /// that the first run happened.
+    @State private var findMusicIsFirstRun = false
+    /// Its "Choose a Folder": Add Existing, once its sheet is down — two
+    /// sheets can't be up at once.
+    @State private var chooseFolderAfterFindMusic = false
+    /// A new library's first look, owed to someone whose first look was a
+    /// shared link (`linkHoldsFirstRun`): it waits until they're out of the
+    /// link's album and on the library. Stored, so someone who leaves the app
+    /// on the album and comes back another day is still met at the library.
+    @AppStorage("firstRunOwed") private var firstRunOwed = false
+    @AppStorage(AppStorageKey.hasOfferedMusicScan) private var hasOfferedMusicScan = false
+    @AppStorage(AppStorageKey.replaysFirstRun) private var replaysFirstRun = false
+    /// Cleared by the Local library's "Sign In to a Drive", which is what
+    /// puts the sign-in screen back (`ContentView.opensLibrary`).
+    @AppStorage(AppStorageKey.usesLocalOnly) private var usesLocalOnly = false
+    /// The heads-up before Google's screens, for a first Google account added
+    /// from the account menu (`GoogleHeadsUp`).
+    @State private var showGoogleHeadsUp = false
     /// The row the list scrolls to next — the list's half of the same.
     @State private var listRevealTarget: LibraryItemID?
     /// Bumped to bring every label in the grid in, as scrolling up does — so
@@ -206,6 +233,17 @@ struct LibraryView: View {
     /// Local library, that meant signing into Google Drive and being shown
     /// the empty local shelf. A cancel still changes nothing.
     private func addCloudAccount(_ provider: AccountProvider) {
+        // A first Google account gets the heads-up before Google's screens,
+        // as on the sign-in screen; its Continue goes straight to `signIn`.
+        if provider == .google,
+           !authService.accountManager.accounts.contains(where: { $0.provider == .google }) {
+            showGoogleHeadsUp = true
+            return
+        }
+        signIn(adding: provider)
+    }
+
+    private func signIn(adding provider: AccountProvider) {
         Task {
             if await authService.addAccount(provider: provider) {
                 showLibrary(provider.storageSource)
@@ -468,6 +506,89 @@ struct LibraryView: View {
             return
         }
         closeSearch { scroll(toReveal: id) }
+    }
+
+    // MARK: - Find Music in Drive
+
+    /// Whether the viewed library's drive can search itself for songs.
+    private var canFindMusic: Bool {
+        currentSource.isCloud && cloudRouter.activeService.supportsMusicScan
+    }
+
+    /// Time for a new library's first look: a cloud library that can search
+    /// itself, empty, seen for the first time — or Developer settings asking
+    /// to see it again. Never while something else is in the way or about to
+    /// be: a sign-in still missing Drive (the search would fail; the Drive
+    /// card is up), a shared link on its way in (that album is the first
+    /// thing to see, and the library won't stay empty), a link that didn't
+    /// open while its alert is still up, or another sheet.
+    ///
+    /// The alert is the link's last word, said after the link has been let
+    /// go — and an empty library with no link waiting is due, so the sheet
+    /// was due while "Can't Open Album" was still up. The first run waits for
+    /// the alert to be closed, then rises over the library as it would have.
+    private var firstRunDue: Bool {
+        guard canFindMusic, !showFindMusic, !showAddAlbum, !showCreateAlbum, !showSettings,
+              authService.driveAccessRequest == nil, shareLinks.request == nil,
+              shareLinks.failure == nil else { return false }
+        return replaysFirstRun || (!hasOfferedMusicScan && sourceAlbums.isEmpty)
+    }
+
+    /// A link on its way in to a new library (empty, never had its first
+    /// look) holds that first look back. The album the link adds would
+    /// otherwise count as the library first seen with albums, so someone who
+    /// installs and then taps the link again, as the site asks, never got the
+    /// welcome (2026-12-12).
+    private var linkHoldsFirstRun: Bool {
+        canFindMusic && !hasOfferedMusicScan && sourceAlbums.isEmpty
+            && shareLinks.request != nil
+    }
+
+    /// Time for the owed first look: out of the link's album and on the
+    /// library itself, the album in it, no alert from the link or the player,
+    /// and nothing else in the way. Never while they're in the album, song
+    /// link or album link (2026-12-13, the user's rule: "as long as they are
+    /// in the album they won't see it, but as soon as they go out into our
+    /// greater ecosystem, they are welcomed"). An empty library — the link
+    /// failed — gets the ordinary first look instead.
+    private var owedFirstRunDue: Bool {
+        firstRunOwed && !hasOfferedMusicScan && canFindMusic && !sourceAlbums.isEmpty
+            && libraryPath.isEmpty && shareLinks.request == nil && shareLinks.failure == nil
+            && playerService.failure == nil && authService.driveAccessRequest == nil
+            && !showFindMusic && !showAddAlbum && !showCreateAlbum && !showSettings
+    }
+
+    /// The owed first look: a page while the mini player is up, so it stays
+    /// in front and the song can be paused from there (a sheet would cover
+    /// it); otherwise the usual sheet, rising over the library.
+    private func showOwedFirstRun() {
+        findMusicIsFirstRun = true
+        if playerService.currentTrack != nil && !playerService.hideNowPlayingBar {
+            libraryPath.append(.findMusic)
+        } else {
+            showFindMusic = true
+        }
+    }
+
+    private func openFindMusic() {
+        findMusicIsFirstRun = false
+        showFindMusic = true
+    }
+
+    private func findMusicClosed() {
+        // Seen at all while a link's first look was owed, by itself or from
+        // +, it was the welcome: it doesn't come again on top.
+        if findMusicIsFirstRun || firstRunOwed {
+            findMusicIsFirstRun = false
+            hasOfferedMusicScan = true
+            firstRunOwed = false
+        }
+        if chooseFolderAfterFindMusic {
+            chooseFolderAfterFindMusic = false
+            showAddAlbum = true
+            return
+        }
+        revealAddedAlbum()
     }
 
     /// In the grid, the item's row up to where the top row rests, with every
@@ -740,6 +861,13 @@ struct LibraryView: View {
     @ViewBuilder
     private var addMenuContent: some View {
         if currentSource.isCloud {
+            if canFindMusic {
+                Button {
+                    openFindMusic()
+                } label: {
+                    Label("Find Music in \(viewedCloudLabel)", systemImage: "sparkle.magnifyingglass")
+                }
+            }
             Button {
                 showAddAlbum = true
             } label: {
@@ -848,14 +976,17 @@ struct LibraryView: View {
                 ContentUnavailableView.search(text: searchText)
             } else if arrangement.items.isEmpty {
                 ScrollView {
-                    ContentUnavailableView(
-                        "No Albums Yet",
-                        systemImage: "music.note.list",
-                        description: Text(currentSource.isCloud
-                            ? "Tap + to add folders from \(viewedCloudLabel)"
-                            : "Tap + to import audio from your iPhone")
+                    LibraryEmptyState(
+                        kind: currentSource.isCloud
+                            ? .cloud(source: currentSource, drive: viewedCloudLabel, canFindMusic: canFindMusic)
+                            : .local(hasCloud: !connectedProviders.isEmpty),
+                        findMusic: { openFindMusic() },
+                        chooseFolder: { showAddAlbum = true },
+                        openLink: { shareLinks.handle($0) },
+                        importFiles: { showLocalImporter = true },
+                        signIn: { usesLocalOnly = false }
                     )
-                    .padding(.top, 100)
+                    .padding(.top, 12)
                     .slideArrival(Self.pageSlider, key: currentSource)
                 }
             } else if layout == .canvas && !arranger.isArranging {
@@ -1115,6 +1246,26 @@ struct LibraryView: View {
                 .statusBarBlur()
                 .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
+            case .findMusic:
+                // A first look a link held back, while the mini player is up
+                // (`showOwedFirstRun`). Skip pops it; closing runs from the
+                // path (`findMusicClosed`).
+                FindMusicView(
+                    isFirstRun: true,
+                    isPushed: true,
+                    onChooseFolder: { chooseFolderAfterFindMusic = true },
+                    onAdded: { albumToReveal = $0.first }
+                )
+                // Clear of the mini player, as an album's page is: the add
+                // button and the trust line rest above it, not under it.
+                .safeAreaInset(edge: .bottom) {
+                    if playerService.currentTrack != nil && !playerService.hideNowPlayingBar {
+                        Color.clear
+                            .frame(height: NowPlayingPill.overlayHeight)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .statusBarBlur()
             }
         }
         // Disarms a pending edit push once that album's page is off the
@@ -1270,6 +1421,67 @@ struct LibraryView: View {
         .sheet(isPresented: $showAddAlbum, onDismiss: revealAddedAlbum) {
             AddAlbumView { albumToReveal = $0 }
                 .scrollIndicators(.hidden)
+        }
+        .sheet(isPresented: $showFindMusic, onDismiss: findMusicClosed) {
+            FindMusicView(
+                isFirstRun: findMusicIsFirstRun,
+                onChooseFolder: { chooseFolderAfterFindMusic = true },
+                onAdded: { albumToReveal = $0.first }
+            )
+            .scrollIndicators(.hidden)
+        }
+        // Clear of the mini player, which is drawn over the library and so
+        // over anything the library puts at the bottom of the screen.
+        .googleHeadsUp(
+            isPresented: $showGoogleHeadsUp,
+            clearance: playerService.currentTrack != nil && !playerService.hideNowPlayingBar
+                ? NowPlayingPill.overlayHeight : 0
+        ) { signIn(adding: .google) }
+        // A new library's first look is Find Music in Drive, opened by itself
+        // (`firstRunDue`). A beat late, so the empty library is seen first and
+        // the sheet rises over it — and so it isn't asked to present in the
+        // same pass as the library replacing the sign-in screen.
+        .onChange(of: firstRunDue, initial: true) { _, due in
+            guard due else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard firstRunDue else { return }
+                replaysFirstRun = false
+                findMusicIsFirstRun = true
+                showFindMusic = true
+            }
+        }
+        // First seen with albums in it: this library is past a first run, and
+        // emptying it later shouldn't open one. Not when a link filled it:
+        // that first look is only held (`firstRunOwed`).
+        .onChange(of: sourceAlbums.isEmpty, initial: true) { _, isEmpty in
+            if !isEmpty && !hasOfferedMusicScan && !firstRunOwed {
+                hasOfferedMusicScan = true
+            }
+        }
+        // A link about to fill a new library: hold its first look
+        // (`linkHoldsFirstRun`).
+        .onChange(of: linkHoldsFirstRun, initial: true) { _, held in
+            if held { firstRunOwed = true }
+        }
+        // Then show it as they arrive on the library: 0.6 s after the path
+        // empties, so the album's 0.26 s slide away is done and the library
+        // is seen first. Initial too: one owed from an earlier launch is due
+        // as the library appears.
+        .onChange(of: owedFirstRunDue, initial: true) { _, due in
+            guard due else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard owedFirstRunDue else { return }
+                showOwedFirstRun()
+            }
+        }
+        // The pushed Find Music is off the stack: closed the same way as the
+        // sheet, which is what marks the first look done.
+        .onChange(of: libraryPath) { old, new in
+            if old.contains(.findMusic) && !new.contains(.findMusic) {
+                findMusicClosed()
+            }
         }
         .sheet(isPresented: $showCreateAlbum) {
             CreateAlbumView { newAlbum in

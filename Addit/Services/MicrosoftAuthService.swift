@@ -36,6 +36,13 @@ final class MicrosoftAuthService: NSObject {
     @ObservationIgnored private var tokenCache: [String: (token: String, expiry: Date)] = [:]
     @ObservationIgnored private var activeSession: ASWebAuthenticationSession?
 
+    /// The token and profile requests. Ephemeral, so none of their answers is
+    /// kept on disk: `URLSession.shared` left Graph's `/me` (name and email) in
+    /// the cache folder's `Cache.db`. Microsoft's own sign-in cookie lives in
+    /// the system browser that `ASWebAuthenticationSession` shows, on purpose
+    /// (see `presentAuthSession`); it isn't this session's.
+    private static let http = URLSession(configuration: .ephemeral)
+
     // MARK: - Sign-in flows
 
     /// Interactive sign-in (first account or adding another). On success
@@ -46,8 +53,13 @@ final class MicrosoftAuthService: NSObject {
     func signIn(promptSelectAccount: Bool = false) async -> String? {
         signInError = nil
         do {
-            let verifier = Self.randomURLSafeString(bytes: 64)
+            let verifier = try Self.randomURLSafeString(bytes: 64)
             let challenge = Self.codeChallenge(for: verifier)
+            // Comes back on the callback, so the callback can be checked as the
+            // answer to *this* request: OAuth's CSRF defence (RFC 6749 §10.12,
+            // CASA 3.2.2). PKCE already binds the code to this app; this binds
+            // the callback to this attempt.
+            let state = try Self.randomURLSafeString(bytes: 32)
 
             var components = URLComponents(string: "\(Constants.microsoftAuthorityBase)/authorize")!
             components.queryItems = [
@@ -57,6 +69,7 @@ final class MicrosoftAuthService: NSObject {
                 URLQueryItem(name: "scope", value: Constants.microsoftScopes),
                 URLQueryItem(name: "code_challenge", value: challenge),
                 URLQueryItem(name: "code_challenge_method", value: "S256"),
+                URLQueryItem(name: "state", value: state),
             ]
             if promptSelectAccount {
                 components.queryItems?.append(URLQueryItem(name: "prompt", value: "select_account"))
@@ -71,8 +84,18 @@ final class MicrosoftAuthService: NSObject {
                 return nil  // user dismissed the sheet — not an error
             }
 
-            guard let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "code" })?.value else {
+            let callback = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            // Microsoft returns the state on a success and on an error alike, so
+            // a callback without this attempt's own isn't one to act on.
+            guard callback.first(where: { $0.name == "state" })?.value == state else {
+                #if DEBUG
+                print("[MSAuth] Callback's state doesn't match this sign-in's")
+                #endif
+                signInError = "Microsoft's reply didn't match this sign-in. Try again."
+                return nil
+            }
+
+            guard let code = callback.first(where: { $0.name == "code" })?.value else {
                 #if DEBUG
                 print("[MSAuth] Callback missing authorization code: \(callbackURL)")
                 #endif
@@ -164,6 +187,9 @@ final class MicrosoftAuthService: NSObject {
         /// account by — the app keys everything off email, so there's nothing
         /// to register.
         case profileMissingEmail
+        /// The system's random number generator didn't answer, so there was
+        /// nothing safe to make the sign-in's one-time values from.
+        case noSecureRandom
 
         var errorDescription: String? {
             switch self {
@@ -173,6 +199,8 @@ final class MicrosoftAuthService: NSObject {
             case .graph(let code, let body): return "Microsoft error \(code): \(body)"
             case .profileMissingEmail:
                 return "Microsoft signed in but reported no email address for this account."
+            case .noSecureRandom:
+                return "Couldn't start a secure sign-in. Try again."
             }
         }
     }
@@ -248,7 +276,7 @@ final class MicrosoftAuthService: NSObject {
             .joined(separator: "&")
             .data(using: .utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.http.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             #if DEBUG
             let bodyText = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -277,7 +305,7 @@ final class MicrosoftAuthService: NSObject {
     private func fetchProfile(accessToken: String) async throws -> Profile {
         var request = URLRequest(url: URL(string: "\(Constants.graphAPIBase)/me")!)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.http.data(for: request)
 
         // Check the status before decoding. `Me`'s fields are all optional, so
         // a Graph *error* body decodes perfectly happily into a struct of
@@ -333,9 +361,13 @@ final class MicrosoftAuthService: NSObject {
 
     // MARK: - PKCE helpers
 
-    private static func randomURLSafeString(bytes count: Int) -> String {
+    /// The verifier and the state are only as good as their randomness, so a
+    /// failed draw stops the sign-in rather than sending zeros.
+    private static func randomURLSafeString(bytes count: Int) throws -> String {
         var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+            throw MSAuthError.noSecureRandom
+        }
         return Data(bytes).base64URLEncodedString()
     }
 
@@ -373,7 +405,31 @@ private enum MSKeychain {
     private static func account(for email: String) -> String { "ms-refresh-\(email)" }
     private static let service = "com.addit.microsoft-auth"
 
+    /// After the first unlock, so a track can still be fetched with the phone
+    /// locked in a pocket. This device only, so the token never travels in a
+    /// backup restored onto another phone, where that phone signs in for
+    /// itself. That's how Google's sign-in library keeps its own tokens
+    /// (GTMAppAuth's `KeychainStore`), so both providers now match.
+    private static let accessibility = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+    /// Once per launch, before the first read or write: every token saved
+    /// without "this device only" (all of them, before 2026-12-12) is moved
+    /// over. Only the setting changes, never the token, so a failure leaves
+    /// the token as it was and the next launch tries again. Rotation rewrites
+    /// a token on every refresh, but only through `SecItemUpdate`'s data, so
+    /// an account never opened again would otherwise keep the old setting for
+    /// good.
+    private static let upgradeSavedTokens: Void = {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        let attributes: [String: Any] = [kSecAttrAccessible as String: accessibility]
+        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }()
+
     static func setRefreshToken(_ token: String, for email: String) {
+        _ = upgradeSavedTokens
         let data = Data(token.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -385,12 +441,13 @@ private enum MSKeychain {
         if status == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            addQuery[kSecAttrAccessible as String] = accessibility
             SecItemAdd(addQuery as CFDictionary, nil)
         }
     }
 
     static func refreshToken(for email: String) -> String? {
+        _ = upgradeSavedTokens
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

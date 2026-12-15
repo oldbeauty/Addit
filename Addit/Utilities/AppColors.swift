@@ -257,10 +257,21 @@ extension View {
     func statusBarBlur(tint: Color? = nil) -> some View {
         modifier(StatusBarBlurModifier(tint: tint))
     }
+
+    /// `statusBarBlur` for the root of a sheet's navigation: the same edge,
+    /// at the sheet's top instead of the screen's. A sheet has no status bar
+    /// over it, so what the blur holds at full strength is the drag handle
+    /// and the toolbar buttons, the sheet's own top bar, thinning out just
+    /// past their bottom as it does past the status bar, with the page fade
+    /// to the same place (first on Find Music in Drive, 2026-12-13).
+    func sheetTopBlur(tint: Color? = nil) -> some View {
+        modifier(StatusBarBlurModifier(tint: tint, inSheet: true))
+    }
 }
 
 private struct StatusBarBlurModifier: ViewModifier {
     var tint: Color?
+    var inSheet = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -271,7 +282,8 @@ private struct StatusBarBlurModifier: ViewModifier {
                 // Taller than any status bar and toolbar; the view draws only
                 // what it measures from its window and nav bar.
                 StatusBarBlurStrip(dark: colorScheme == .dark,
-                                   page: UIColor(tint ?? .appBackground))
+                                   page: UIColor(tint ?? .appBackground),
+                                   inSheet: inSheet)
                     .frame(height: 220)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
@@ -283,12 +295,14 @@ private struct StatusBarBlurModifier: ViewModifier {
 private struct StatusBarBlurStrip: UIViewRepresentable {
     var dark: Bool
     var page: UIColor
+    var inSheet: Bool
 
     func makeUIView(context: Context) -> StatusBarBlurView { StatusBarBlurView() }
 
     func updateUIView(_ view: StatusBarBlurView, context: Context) {
         view.dark = dark
         view.page = page
+        view.inSheet = inSheet
     }
 }
 
@@ -349,6 +363,11 @@ final class StatusBarBlurView: UIView {
     var page: UIColor = .clear {
         didSet { if page != oldValue { setNeedsLayout() } }
     }
+    /// At a sheet's top (`sheetTopBlur`): the top bar it stands for is the
+    /// sheet's navigation bar, drag handle and buttons, not the status bar.
+    var inSheet = false {
+        didSet { if inSheet != oldValue { setNeedsLayout() } }
+    }
 
     private let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
     private let fades = CALayer()
@@ -384,7 +403,9 @@ final class StatusBarBlurView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let inset = window?.safeAreaInsets.top ?? 0
+        // What the blur holds over: the status bar, or in a sheet, the
+        // sheet's own bar (handle and buttons), which the fade then ends at.
+        let inset = inSheet ? sheetBarBottom() : (window?.safeAreaInsets.top ?? 0)
         let blurHeight = inset > 0 ? inset + Self.tail : 0
         effectView.isHidden = blurHeight == 0
         effectView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: blurHeight)
@@ -393,7 +414,8 @@ final class StatusBarBlurView: UIView {
             applyFilter(height: blurHeight, inset: inset)
         }
 
-        let fadeHeight = inset > 0 ? barBottom(inset: inset) + Self.fadeOvershoot : 0
+        let fadeBottom = inSheet ? inset : barBottom(inset: inset)
+        let fadeHeight = inset > 0 ? fadeBottom + Self.fadeOvershoot : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fades.frame = CGRect(x: 0, y: 0, width: bounds.width, height: fadeHeight)
@@ -435,6 +457,25 @@ final class StatusBarBlurView: UIView {
             responder = next
         }
         return inset + Self.fallbackBar
+    }
+
+    /// A sheet's top bar's bottom, in this view's coordinates (it sits at
+    /// the sheet's top): its navigation bar's lower edge, or the usual
+    /// height when none can be found. 0 before there's a window.
+    private func sheetBarBottom() -> CGFloat {
+        guard window != nil else { return 0 }
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let controller = next as? UIViewController,
+               let navigation = controller.navigationController ?? (controller as? UINavigationController),
+               !navigation.isNavigationBarHidden {
+                let bar = navigation.navigationBar
+                let bottom = bar.convert(bar.bounds, to: self).maxY
+                if bottom > 0 { return bottom }
+            }
+            responder = next
+        }
+        return Self.fallbackBar
     }
 
     private func applyFilter(height: CGFloat, inset: CGFloat) {

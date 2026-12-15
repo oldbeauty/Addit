@@ -82,7 +82,14 @@ final class CloudSession {
         error.code == .timedOut || error.code == .networkConnectionLost
     }
 
+    /// Ephemeral: the network layer keeps nothing of a drive's answers on the
+    /// phone. No copy of a response sits in a URL cache, and no cookie is
+    /// saved. What the app does keep, it keeps on purpose and in its own place:
+    /// covers (`AlbumArtService`) and audio for offline play
+    /// (`AudioCacheService`). Nothing relied on HTTP caching; both have their
+    /// own caches. A default session kept Drive's answers about files in the
+    /// cache folder's `Cache.db` (16 of them in one simulator, 2026-12-12).
     private static func makeSession() -> URLSession {
-        URLSession(configuration: .default)
+        URLSession(configuration: .ephemeral)
     }
 }

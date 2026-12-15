@@ -2,6 +2,13 @@ import SwiftUI
 import UIKit
 import CoreMotion
 
+/// **Retired as the design language on 2026-12-12** — see `DESIGN.md` and its
+/// kit, `Clearcoat.swift`. The user dropped the pixel type and the ice-cyan
+/// outright; nothing new is drawn with `Font.readout`, `Phosphor.lit` or
+/// `phosphorGlow`. What's here stays for the screens still drawn with it (the
+/// type knob, `GlassRim` and `ImprintButtonStyle` are shared and current) until
+/// each one moves over.
+///
 /// "Phosphor" — Addit's design-language kit. The app is a physical
 /// instrument, and every UI element belongs to one of three layers:
 ///

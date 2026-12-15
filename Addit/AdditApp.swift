@@ -33,6 +33,16 @@ struct AdditApp: App {
         // begins on a card releases it rather than pressing it.
         UIScrollView.appearance().delaysContentTouches = false
 
+        // The shared URL cache in memory only, set before any session exists
+        // (CASA, 2026-12-12; see skill://security). `AsyncImage` loads people's
+        // profile photos (tracking, access, chat) through URLSession.shared,
+        // and GoogleSignIn makes default sessions, and both cache through
+        // this. On disk, it kept those photos and, before CloudSession went
+        // ephemeral, Drive's answers about files, in `Cache.db`. Emptying the
+        // old one first clears what earlier builds left there.
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 0)
+
         LibraryLayout.migrateStoredSetting()
 
         // Constructed here (not as property initializers) because the

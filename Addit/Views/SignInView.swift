@@ -90,6 +90,14 @@ struct SignInView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The screen's height, for sending the buttons just past its bottom edge.
     @State private var screenHeight: CGFloat = 0
+    /// The heads-up before Google's own screens (`GoogleHeadsUp`).
+    @State private var showGoogleHeadsUp = false
+
+    /// Before this phone's first Google account, and during a replay of this
+    /// screen — after that, the Drive card still catches a missed box.
+    private var googleHeadsUpDue: Bool {
+        replaysSignIn || !authService.accountManager.accounts.contains { $0.provider == .google }
+    }
 
     var body: some View {
         // The mark is the anchor, in the middle of the whole screen at the
@@ -135,6 +143,7 @@ struct SignInView: View {
         // The splash's frame: the whole screen, so the two centres agree.
         .ignoresSafeArea()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
+        .googleHeadsUp(isPresented: $showGoogleHeadsUp) { signInWithGoogle() }
         .alert("Sign-In Failed", isPresented: Binding(
             get: { authService.signInError != nil },
             set: { if !$0 { authService.signInError = nil } }
@@ -160,11 +169,10 @@ struct SignInView: View {
                     source: .googleDrive,
                     title: "Google Drive"
                 ) {
-                    Task {
-                        if await authService.signInGoogle() {
-                            viewedLibrary = StorageSource.googleDrive.rawValue
-                            replaysSignIn = false
-                        }
+                    if googleHeadsUpDue {
+                        showGoogleHeadsUp = true
+                    } else {
+                        signInWithGoogle()
                     }
                 }
 
@@ -206,6 +214,17 @@ struct SignInView: View {
         // As wide as the pair of tiles, not the mark it hangs from, so the
         // fallback's tap target is the row it reads as.
         .frame(width: Self.providerTile * 2 + 12)
+    }
+}
+
+extension SignInView {
+    fileprivate func signInWithGoogle() {
+        Task {
+            if await authService.signInGoogle() {
+                viewedLibrary = StorageSource.googleDrive.rawValue
+                replaysSignIn = false
+            }
+        }
     }
 }
 

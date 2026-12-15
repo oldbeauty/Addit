@@ -26,6 +26,10 @@ final class OneDriveService: CloudDriveService {
     let supportsComments = false
     let supportsStarred = false
     let supportsCommenterRole = false
+    /// Graph's search matches names, not file types, so finding every song
+    /// in the drive needs a different approach — worked out on a real
+    /// OneDrive before it's switched on.
+    let supportsMusicScan = false
 
     private let session = CloudSession()
     private let baseURL = Constants.graphAPIBase
@@ -213,6 +217,14 @@ final class OneDriveService: CloudDriveService {
         return all.first { $0.name == fileName }
     }
 
+    func listAudioEverywhere(pageToken: String?) async throws -> DriveFileListResponse {
+        throw CloudDriveError.unsupported("Finding music across the drive")
+    }
+
+    func musicFolder(id: String) async throws -> MusicFolderInfo? {
+        throw CloudDriveError.unsupported("Finding music across the drive")
+    }
+
     func storageQuota() async throws -> StorageQuota {
         // `/me/drive` is the signed-in account's own drive. Deliberately not a
         // `driveId` from one of the composite item IDs — those can point at a
@@ -293,7 +305,7 @@ final class OneDriveService: CloudDriveService {
         // an id, so resolve the drive's actual root item first — same trap as
         // the one `itemURL` sidesteps.
         let (rootData, _) = try await authorizedRequest(
-            urlString: "\(baseURL)/drives/\(driveId)/root?$select=id"
+            urlString: "\(baseURL)/drives/\(Self.pathSegment(driveId))/root?$select=id"
         )
         struct RootItem: Decodable { let id: String }
         let rootId = try JSONDecoder().decode(RootItem.self, from: rootData).id
@@ -795,10 +807,23 @@ final class OneDriveService: CloudDriveService {
         if compositeId == Self.rootAlias { return "\(baseURL)/me/drive/root" }
         guard let (driveId, itemId) = try? splitId(compositeId) else {
             // Fall back to own-drive addressing for non-composite ids.
-            return "\(baseURL)/me/drive/items/\(compositeId)"
+            return "\(baseURL)/me/drive/items/\(Self.pathSegment(compositeId))"
         }
-        return "\(baseURL)/drives/\(driveId)/items/\(itemId)"
+        return "\(baseURL)/drives/\(Self.pathSegment(driveId))/items/\(Self.pathSegment(itemId))"
     }
+
+    /// An ID as one path segment. Graph's own IDs pass through unchanged
+    /// (letters, digits, `!`, `-`, `.`, `_`, `~`), but an ID can come from a
+    /// link someone wrote, and in a path a `/`, `?` or `#` is syntax, not part
+    /// of the ID. Encoding everything else keeps the request on the item it
+    /// names, and an ID that names nothing is a plain 404 (CASA 5.1).
+    private static func pathSegment(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: idCharacters) ?? ""
+    }
+
+    private static let idCharacters = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!-._~"
+    )
 
     /// Google Drive's name for the drive root, which provider-neutral callers
     /// pass through to us as an opaque parent id.
