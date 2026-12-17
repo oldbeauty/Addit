@@ -319,8 +319,10 @@ lays out again at the same offset before drawing.
 
 In `skill://first-run` since 2026-12-15: Find Music in Drive and its intro
 page, when it opens by itself, the welcome held for a link's newcomer, and
-the empty state. What the library itself offers them — `gridGutter`, the
-covers' corner, `.slideArrival` — is here.
+the empty state. What the library itself offers them — `gridGutter`,
+`gridColumnCount`, `gridPadding`, the covers' corner, `.slideArrival` — is
+here; the empty state's waiting grid reads all of them, so change one and it
+follows.
 
 ## Switching libraries slides like opening an album
 

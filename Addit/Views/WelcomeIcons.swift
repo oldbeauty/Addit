@@ -7,9 +7,9 @@ import SwiftUI
 /// Rocking rather than spinning, like the rest of the set — a folder turning
 /// edge-on is a rectangle and a record turning edge-on is a line.
 
-/// A folder with a record rising out of it — "folders are albums", drawn. On
-/// the empty library's Choose a folder and Import from Files tiles
-/// (`LibraryEmptyState`).
+/// A folder with a record rising out of it — "folders are albums", drawn.
+/// Unused since 2026-12-16, when the empty library's tiles it stood on went;
+/// kept with the set.
 struct FolderRecordIcon: View {
     var side: CGFloat = 80
     var period: Double = 11

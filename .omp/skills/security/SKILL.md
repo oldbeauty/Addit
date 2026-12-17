@@ -74,14 +74,21 @@ it 2026-12-12; that pass made the changes marked *(12-12)*.
   and `<style>` blocks by hash at deploy, and stops the deploy on a `style=""`
   attribute, an `on…=` handler or a `javascript:` link. The Functions set
   their own headers, since Cloudflare doesn't apply `_headers` to them. Keep
-  `_headers`' `/*` rule the only one: a second `/*` replaces the first. Every
-  policy allows Cloudflare Web Analytics, which the edge injects into every
-  HTML page (`static.cloudflareinsights.com`). It reports to the site's own
-  `/cdn-cgi/rum` (`'self'`), with `cloudflareinsights.com` as its other
-  endpoint. The first deploy left it out, and the policy blocked the site's
-  visit counts. Live since 2026-12-12; check a page in a
-  real browser after changing any policy, since local previews have no
-  injected script.
+  `_headers`' `/*` rule the only one: a second `/*` replaces the first. The
+  static pages' policy allows Cloudflare Web Analytics, which the edge
+  injects into every HTML page (`static.cloudflareinsights.com`). It reports
+  to the site's own `/cdn-cgi/rum` (`'self'`), with `cloudflareinsights.com`
+  as its other endpoint. The first deploy left it out, and the policy blocked
+  the site's visit counts. After changing any policy, check a live page in a
+  real browser: local previews have no injected script.
+- **No analytics where the address carries a user's data** (2026-12-16).
+  Web Analytics records each page's path (not its query string). A share
+  page's path is a Drive folder ID and an artist page's is the artist's name,
+  and the privacy policy says what a link carries isn't stored. So both
+  Functions answer with `Cache-Control: …, no-transform`, Cloudflare's
+  documented opt-out from injecting it, and their policies allow no script,
+  so it couldn't run anyway. A new page whose path carries user data does the
+  same.
 
 ## The 48 checks
 

@@ -28,8 +28,8 @@ extension AlbumDetailView {
     /// Pre-computed disc numbers keyed by TracklistItem.id, so each
     /// disc-marker row can render its label without slicing `editItems`
     /// inside the ForEach body (which interacts badly with `.onMove`
-    /// diffing on UICollectionView).
-    private var editDiscNumbersByItemId: [String: Int] {
+    /// diffing on UICollectionView). Read by `discMarkerCell`.
+    var editDiscNumbersByItemId: [String: Int] {
         var result: [String: Int] = [:]
         var counter = 0
         for item in editItems where item.isDiscMarker {
@@ -39,92 +39,23 @@ extension AlbumDetailView {
         return result
     }
 
-    /// Inline replacement for `tracksSection` while editing: trash button in
-    /// the number slot, tap-to-rename names, removable disc markers, and
-    /// system reorder handles trailing (edit mode + `.onMove`). No section
-    /// header — the add controls live in the album header where play/shuffle
-    /// sit, so the first row lands at the same offset as in normal mode.
-    var editTracksSection: some View {
-        Section {
-            ForEach(editItems) { item in
-                switch item {
-                case .track(let track):
-                    editTrackRow(for: track)
-                case .discMarker:
-                    editDiscMarkerRow(for: item)
-                }
-            }
-            .onMove { source, destination in
-                withAnimation {
-                    editItems.move(fromOffsets: source, toOffset: destination)
-                }
-            }
+    /// Edit mode's reorder: the system's knob drags a row, and the copy being
+    /// edited takes the move.
+    func moveEditItems(from source: IndexSet, to destination: Int) {
+        withAnimation {
+            editItems.move(fromOffsets: source, toOffset: destination)
         }
     }
 
-    /// Mirrors `TrackRow`'s exact geometry (24pt leading slot, two-line
-    /// name + size stack, 8pt vertical padding, same row insets) so rows
-    /// keep their proportions when edit mode toggles — only the leading
-    /// slot's content and the trailing control change.
-    @ViewBuilder
-    private func editTrackRow(for track: Track) -> some View {
-        let isCurrentTrack = playerService.currentTrack?.googleFileId == track.googleFileId
-        HStack(spacing: 12) {
-            if album.canEdit {
-                Button {
-                    editTrackToDelete = track
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.uiSubheadline)
-                        .foregroundStyle(.red)
-                        .frame(width: 24)
-                }
-                .buttonStyle(.plain)
-            } else {
-                // Styled as `TrackRow`'s number, so it doesn't change on
-                // the way into edit mode.
-                Text("\(editTrackNumbers[track.googleFileId] ?? 0)")
-                    .font(.uiCaption)
-                    .foregroundStyle(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .frame(width: 24)
-            }
-
-            Button {
-                beginEditRename(.track(track))
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(editedTrackNames[track.googleFileId] ?? track.displayName)
-                        .font(.uiBody.weight(.medium))
-                        .foregroundColor(isCurrentTrack ? themeService.accentColor : track.isHidden ? Color.secondary.opacity(0.5) : .primary)
-                        .fadingTruncation()
-
-                    HStack(spacing: 4) {
-                        if track.isLocal || cachedTrackIds.contains(track.googleFileId) {
-                            Circle()
-                                .frame(width: 6, height: 6)
-                                .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
-                        }
-                        if let size = track.fileSize {
-                            Text(String(format: "%.1f MB", Double(size) / 1_048_576.0))
-                                .font(.uiCaption)
-                                .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
-                        }
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
+    /// Takes a disc marker out of the copy being edited.
+    func removeEditItem(id: String) {
+        withAnimation {
+            editItems.removeAll { $0.id == id }
         }
-        .padding(.vertical, 8)
-        .listRowInsets(EdgeInsets(top: 3, leading: AlbumDetailView.trackRowLeadingInset, bottom: 3, trailing: AlbumDetailView.trackRowTrailingInset))
-        .listRowBackground(Color.clear)
     }
 
     /// Track numbers for the read-only edit fallback (no delete permission).
-    private var editTrackNumbers: [String: Int] {
+    var editTrackNumbers: [String: Int] {
         var numbers: [String: Int] = [:]
         var count = 0
         for item in editItems {
@@ -134,50 +65,6 @@ extension AlbumDetailView {
             }
         }
         return numbers
-    }
-
-    /// Mirrors `DiscMarkerRow`'s chassis — same caption font, same
-    /// flex-divider centering, same 4pt vertical padding — with the remove
-    /// button sitting where the duration readout does, so disc rows keep
-    /// their height and the label its position when edit mode toggles.
-    @ViewBuilder
-    private func editDiscMarkerRow(for item: TracklistItem) -> some View {
-        HStack(spacing: 8) {
-            removeDiscMarkerButton(for: item).hidden()
-
-            VStack { Divider() }
-                .opacity(0)
-
-            Text("Disc \(editDiscNumbersByItemId[item.id] ?? 1)")
-                .font(.uiCaption)
-                .foregroundStyle(.secondary)
-
-            VStack { Divider() }
-
-            removeDiscMarkerButton(for: item)
-        }
-        .padding(.vertical, 4)
-        .listRowInsets(EdgeInsets(top: 3, leading: AlbumDetailView.trackRowLeadingInset, bottom: 3, trailing: AlbumDetailView.trackRowTrailingInset))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-    }
-
-    private func removeDiscMarkerButton(for item: TracklistItem) -> some View {
-        Button {
-            let targetId = item.id
-            withAnimation {
-                editItems.removeAll { $0.id == targetId }
-            }
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .font(.uiCaption)
-                .foregroundStyle(.tertiary)
-                // Same trailing offset as DiscMarkerRow's durationText, so
-                // the icon's right edge lines up with the disc's time.
-                .padding(.trailing, 7)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     /// Every edit-mode presentation: rename popup, delete confirmation, error
@@ -277,7 +164,8 @@ extension AlbumDetailView {
     /// "More", at the left end of the edit row — the slot shuffle occupies in
     /// view mode.
     ///
-    /// Wears play's `GlassRim` rather than shuffle's bare glyph. The ring
+    /// Wears play's `GlassRim` rather than shuffle's bare glyph (drawn by
+    /// `titleSlot`, around it, as shuffle turns into it). The ring
     /// marks the one control on a row that does something rather than naming
     /// something, and in edit mode that is this and the add menu opposite it —
     /// shuffle's ringless treatment is about *not* competing with play, and
@@ -309,7 +197,6 @@ extension AlbumDetailView {
                     width: AlbumDetailView.playControlSize,
                     height: AlbumDetailView.playControlSize
                 )
-                .overlay { GlassRim(shape: Circle()) }
                 .contentShape(Circle())
         }
         // Nothing to rewrite, so the ring would open onto two dead rows.
@@ -416,9 +303,11 @@ extension AlbumDetailView {
     ///
     /// A `plus` inside `GlassRim`'s circle, worn exactly the way `play.fill`
     /// wears it — the ring marks the primary action, and adding is what edit
-    /// mode is for. Plain SF Symbols on this menu's own rows: the 3D
-    /// `MenuIcon` set has no disc-marker model, and half a menu of ornaments
-    /// beside half a menu of flat glyphs reads worse than either on its own.
+    /// mode is for. (The ring is `titleSlot`'s, drawn outside the menu, so it
+    /// stays put as play turns into ⊕.) Plain SF Symbols on this menu's own
+    /// rows: the 3D `MenuIcon` set has no disc-marker model, and half a menu
+    /// of ornaments beside half a menu of flat glyphs reads worse than either
+    /// on its own.
     /// The sources under "Add Tracks" are a menu of their own, and every one
     /// of them has its mark — the library selector's solid ones — so that
     /// menu wears them (2026-12-10, at the user's ask).
@@ -497,7 +386,6 @@ extension AlbumDetailView {
                             width: AlbumDetailView.playControlSize,
                             height: AlbumDetailView.playControlSize
                         )
-                        .overlay { GlassRim(shape: Circle()) }
                         .contentShape(Circle())
                 }
             }
@@ -707,7 +595,9 @@ extension AlbumDetailView {
         editAdditDataOwnedByMe = true
         withAnimation {
             isEditing = true
+            listEditMode = .active
         }
+        Task { listEditKick = true }
         if !album.isLocal {
             Task { await resolveEditOwnership() }
         }
@@ -736,7 +626,11 @@ extension AlbumDetailView {
     }
 
     func cancelEdits() {
-        withAnimation { isEditing = false }
+        withAnimation {
+            isEditing = false
+            listEditMode = .inactive
+        }
+        Task { listEditKick = false }
         editedTrackNames = [:]
         editRenameTarget = nil
         // Deletes, added tracks, and cover changes apply immediately —
@@ -748,7 +642,9 @@ extension AlbumDetailView {
         withAnimation {
             displayItems = editItems
             isEditing = false
+            listEditMode = .inactive
         }
+        Task { listEditKick = false }
         editedTrackNames = [:]
         editRenameTarget = nil
         // Only ever reached by a save that went through, so the numbers are

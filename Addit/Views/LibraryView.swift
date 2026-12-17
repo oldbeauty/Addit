@@ -59,9 +59,6 @@ struct LibraryView: View {
     @AppStorage("firstRunOwed") private var firstRunOwed = false
     @AppStorage(AppStorageKey.hasOfferedMusicScan) private var hasOfferedMusicScan = false
     @AppStorage(AppStorageKey.replaysFirstRun) private var replaysFirstRun = false
-    /// Cleared by the Local library's "Sign In to a Drive", which is what
-    /// puts the sign-in screen back (`ContentView.opensLibrary`).
-    @AppStorage(AppStorageKey.usesLocalOnly) private var usesLocalOnly = false
     /// The heads-up before Google's screens, for a first Google account added
     /// from the account menu (`GoogleHeadsUp`).
     @State private var showGoogleHeadsUp = false
@@ -445,10 +442,18 @@ struct LibraryView: View {
     /// Cosmos's grid, measured off a screenshot of it: 12pt margins and gaps
     /// around 183pt tiles on a 402pt-wide phone, which this gives exactly.
     static let gridGutter: CGFloat = 12
-    /// Above the first row and below the last, before `gridRunway`.
-    private static let gridPadding: CGFloat = 16
+    /// Above the first row and below the last, before `gridRunway`. The
+    /// empty library's waiting grid starts its first row here too.
+    static let gridPadding: CGFloat = 16
     /// Covers never target smaller than this; wider screens add columns.
     private static let minCoverSize: CGFloat = 150
+
+    /// How many covers a row holds at this width: as many as fit at the
+    /// minimum, never fewer than two. The empty library's waiting grid asks
+    /// too, so it has the columns the albums will.
+    static func gridColumnCount(for width: CGFloat) -> Int {
+        max(2, Int((width - gridGutter) / (minCoverSize + gridGutter)))
+    }
 
     func gridLayout(for width: CGFloat) -> (columns: [GridItem], coverSize: CGFloat) {
         let gutter = Self.gridGutter
@@ -473,7 +478,7 @@ struct LibraryView: View {
             let column = GridItem(.fixed(Self.minCoverSize), spacing: gutter)
             return ([column, column], Self.minCoverSize)
         }
-        let count = max(2, Int((width - gutter) / (Self.minCoverSize + gutter)))
+        let count = Self.gridColumnCount(for: width)
         let coverSize = max(1, (width - CGFloat(count + 1) * gutter) / CGFloat(count))
         let column = GridItem(.fixed(coverSize), spacing: gutter)
         return (Array(repeating: column, count: count), coverSize)
@@ -975,19 +980,15 @@ struct LibraryView: View {
             if !searchText.isEmpty && searchResults.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else if arrangement.items.isEmpty {
-                ScrollView {
-                    LibraryEmptyState(
-                        kind: currentSource.isCloud
-                            ? .cloud(source: currentSource, drive: viewedCloudLabel, canFindMusic: canFindMusic)
-                            : .local(hasCloud: !connectedProviders.isEmpty),
-                        findMusic: { openFindMusic() },
-                        chooseFolder: { showAddAlbum = true },
-                        openLink: { shareLinks.handle($0) },
-                        importFiles: { showLocalImporter = true },
-                        signIn: { usesLocalOnly = false }
-                    )
-                    .padding(.top, 12)
-                    .slideArrival(Self.pageSlider, key: currentSource)
+                // The visible height exactly, so it never scrolls; in a scroll
+                // view all the same, which is what a library's change slides in.
+                GeometryReader { geo in
+                    ScrollView {
+                        LibraryEmptyState(kind: currentSource.isCloud ? .cloud(drive: viewedCloudLabel) : .local)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .slideArrival(Self.pageSlider, key: currentSource)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             } else if layout == .canvas && !arranger.isArranging {
                 // Every album, folders or not, sorted by colour on a field

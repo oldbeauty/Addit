@@ -54,6 +54,41 @@ enum Clearcoat {
     static let slide = Animation.timingCurve(0.33, 1, 0.68, 1, duration: FlatSlideAnimator.duration)
 }
 
+// MARK: - One control turning into another
+
+/// A control giving way to its counterpart in the same place — edit mode's ⋯
+/// for shuffle, ⊕ for play, a track's trash for its number, a row's ⋯ for the
+/// reorder knob: the old glyph shrinks and blurs away as the new one grows out
+/// of the same point, the way a symbol's own Replace effect morphs between two
+/// symbols that share no shapes. Whatever the two share, a ring, is drawn
+/// outside them and holds still. Under Reduce Motion, a cross-fade.
+///
+/// Rides the transaction that inserts and removes the two, so a mode flip's
+/// own animation times it.
+struct GlyphSwap: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content.modifier(GlyphSwapPhase(isIdentity: phase.isIdentity))
+    }
+}
+
+private struct GlyphSwapPhase: ViewModifier {
+    let isIdentity: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let still = isIdentity || reduceMotion
+        content
+            .scaleEffect(still ? 1 : 0.5)
+            .blur(radius: still ? 0 : 3)
+            .opacity(isIdentity ? 1 : 0)
+    }
+}
+
+extension Transition where Self == GlyphSwap {
+    /// See `GlyphSwap`.
+    static var glyphSwap: GlyphSwap { GlyphSwap() }
+}
+
 // MARK: - Type
 
 /// A rung of the type ramp: face, size, weight and the tracking that goes
@@ -116,7 +151,7 @@ extension View {
 extension Text {
     /// A two-tone statement: what is, in the primary ink, then what to do
     /// about it, in grey — one sentence after the other at one size.
-    /// "No albums yet. Any folder with songs in it can be one."
+    /// "No songs yet. Folders with songs in them show up here."
     init(lead: String, rest: String) {
         self.init("\(Text(lead).foregroundStyle(.primary)) \(Text(rest).foregroundStyle(.secondary))")
     }

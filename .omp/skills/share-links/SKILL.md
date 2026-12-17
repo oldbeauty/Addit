@@ -50,7 +50,14 @@ whenever the mini player is up, so it stays in front
 
 The preview card is built twice on purpose: `AlbumLinkShareItem`
 (`LPLinkMetadata`) uses the cover already in memory for the share sheet, and the
-site's `og:` tags + `/cover/<id>` carry the card.
+site's `og:` tags + `/cover/<id>` carry the card. So a **restricted** album's
+cover shows when shared from the app (the picture travels in the message,
+from the sender's phone) and not on a pasted link (`/cover` fetches without
+signing in). That's what the user wants (2026-12-16), and it's sound for the
+CASA assessment. Never make `/cover` read private files or keep copies to
+close the gap: that's server-side access to Google data (`skill://security`).
+The `/a/` and `/artist/` pages run no analytics (`no-transform`): their paths
+carry a folder ID or an artist's name.
 
 Two non-obvious rules, both established by rendering real `LPLinkView`s: the
 artist line comes from **`music:musician`**, which Apple *fetches* and whose

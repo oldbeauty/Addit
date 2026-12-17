@@ -84,7 +84,7 @@ Adding lists each folder again (`listAudioFiles`; the search counted songs,
 it didn't keep them) and inserts with `AlbumImporter`, one at a time,
 stamped like Add Existing's. Its "Choose a folder" closes it and opens Add
 Existing from the library (`chooseFolderAfterFindMusic`): two sheets can't be
-up at once. It's also in + for good, and the empty state's first button.
+up at once. It's also in + for good, which is where the empty state points.
 
 **When it opens by itself** (`LibraryView.firstRunDue`): a cloud library
 whose drive can search itself (`supportsMusicScan` — Google only for now),
@@ -128,20 +128,23 @@ page's close runs from the path (`.findMusic` leaving it), as the sheet's does
 from its dismissal. A link that fails leaves the library empty and gets the
 ordinary first look, after its alert.
 
-**The empty state** (`LibraryEmptyState`, replacing a stock
-`ContentUnavailableView` that said "Tap +"): a two-tone statement — "No albums
-yet. Any folder with songs in it can be one." — over two rows of the
-library's own grid (`gridGutter`, square cells, the covers' 12pt corner),
-whose first slots are the steps as glass tiles with their ornament at the top
-and their name at the bottom: Find music in Drive (`StorageSourceLogo`) and
-Choose a folder (`FolderRecordIcon`) for a cloud that can search; Choose a
-folder alone for one that can't; Import from Files, and Sign in to a drive
-when there's no account, for Local. A cloud's next slot is a quiet tile,
-"Sent a link to an album?", with Apple's `PasteButton`, for a link tapped
-before the app was installed (it opened Safari) — the tap is the clipboard
-permission, so no prompt. A paste goes to `ShareLinkService.handle`, as a
-tapped link does. The rest are the room the albums will fill: a cover's edge
-fading downward. It sits in the empty state's scroll view, with
-`.slideArrival`, as the stock view did. (2026-12-11's version was a centred
-ornament over a title over two buttons — the template every app ships; it
-went with the redraw to `DESIGN.md` the next day.)
+**The empty state** (`LibraryEmptyState`, since 2026-12-16): the old stock
+view's words — "No albums yet", "Tap + to add folders from Google Drive" (or
+"Tap + to import songs from your iPhone" for Local) — centred over the
+library's own grid, waiting: its columns (`LibraryView.gridColumnCount`), its
+gutters and its first row's place (`gridPadding`) as bare covers' edges in
+`hairline`, cleared in an ellipse around the words and fading out before the
+dock. No buttons: + holds every way in (Find Music for good), and signing in
+from Local is the account menu's Add Account. It fills the visible height
+exactly and sits in a scroll view that never scrolls, because switching
+libraries slides in the new page's scroll view (`slideArrival`).
+
+History, so it isn't redone: a stock `ContentUnavailableView` ("Tap +") until
+2026-12-11; for a day a centred ornament over a title over two buttons; then
+(2026-12-12) a two-tone statement over glass tiles that did the steps (Find
+music, Choose a folder, Import from Files, Sign in to a drive) and a
+"Sent a link to an album?" tile with Apple's `PasteButton`. The user wasn't a
+fan (2026-12-16): they liked the old one more, "but a modern twist is not a
+bad idea", with no gimmicky text and far simpler than the welcome. Ten options
+were drawn (canvas "Addit empty library, mockups"); this is G, "the grid,
+waiting". The paste tile went with the others and has no home yet.

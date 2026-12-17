@@ -132,6 +132,21 @@ struct AlbumDetailView: View {
     // MARK: Inline edit mode state (behavior inherited from the old AlbumMetadataEditorSheet)
 
     @State var isEditing = false
+    /// The tracklist's edit mode, kept in step with `isEditing` inside the
+    /// same `withAnimation`. A binding of its own rather than a constant
+    /// made from `isEditing`, so the List runs its own edit transition.
+    @State var listEditMode: EditMode = .inactive
+    /// An empty row at the tracklist's end that edit mode puts in a turn
+    /// after the flip, without animation, and takes out a turn after the
+    /// flip back. A row going in or out is what makes the List hand its edit
+    /// mode to the rows. Measured on the simulator (iOS 26.5, 2026-12-15):
+    /// once the page's first sync had landed, an edit mode change alone never
+    /// reached the collection view (it stayed out of editing, the rows got no
+    /// reorder knob) until the List next inserted or removed a row, and then
+    /// only when that finished. Flipped before the sync landed, the same
+    /// change went through; on a bare List it always does. This puts the knob
+    /// in a frame after the flip starts, where the row's ⋯ is dissolving.
+    @State var listEditKick = false
     /// Working copy of `displayItems` while editing — unfiltered, so hidden
     /// tracks stay reorderable/deletable. Committed back on Save.
     @State var editItems: [TracklistItem] = []
@@ -235,6 +250,52 @@ struct AlbumDetailView: View {
     /// begins on the left. Correcting it on the separator alone keeps both of
     /// those alignments intact.
     static var separatorTrailingPull: CGFloat { trackRowLeadingInset - trackRowTrailingInset }
+
+    /// How far the list's cells stop short of the screen's right edge, so the
+    /// system's reorder knob in edit mode lands where each row's ⋯ sits.
+    ///
+    /// The knob isn't ours to place. UIKit draws it in a 24pt strip inside the
+    /// cell's trailing layout margin, and nothing SwiftUI offers moves or
+    /// styles it: measured on the simulator (2026-12-15), a row inset 20pt
+    /// wider left it where it was, and a tint didn't reach it. With the cells
+    /// running to the screen's edge it sat 28pt in, 12pt right of the ⋯'s
+    /// centre (40pt in: the row's 24pt inset plus half the 32pt menu) — "a
+    /// little too far right", the user said. So the cells end this much short
+    /// instead, every row gives the same amount back in its trailing inset
+    /// (`trackRowCellTrailingInset`, the header's padding), and nothing but
+    /// the knob moves. The margin is read, not assumed: 16pt on most iPhones,
+    /// 20 on the largest.
+    static let listTrailingGutter: CGFloat = max(
+        0, trackRowTrailingInset + rowMenuWidth / 2 - systemTrailingMargin - reorderStripWidth / 2
+    )
+
+    /// The strip UIKit gives the reorder knob (measured, 2026-12-15).
+    private static let reorderStripWidth: CGFloat = 24
+
+    /// The frame of a track row's ⋯ (`TrackRow`).
+    private static let rowMenuWidth: CGFloat = 32
+
+    /// The system's minimum trailing layout margin: what UIKit's list cells
+    /// keep their accessories, the reorder knob among them, inside.
+    private static let systemTrailingMargin: CGFloat = {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+        return window?.rootViewController?.systemMinimumLayoutMargins.trailing ?? 16
+    }()
+
+    /// A tracklist row's own trailing inset: the tracklist's edge, less what
+    /// the cells already stop short by.
+    static var trackRowCellTrailingInset: CGFloat { trackRowTrailingInset - listTrailingGutter }
+
+    /// How far past its content an edit-mode row's separator reaches, so it
+    /// ends where view mode's do. Editing, a row's content stops short of the
+    /// knob's strip and the cell's margin, and its rule has to cross both;
+    /// view mode pulls its rules in by `separatorTrailingPull`, so this does
+    /// too. Measured with the knob: a row's own rule otherwise ran to the
+    /// margin, 12pt further right than view mode's.
+    static var editSeparatorReach: CGFloat {
+        systemTrailingMargin + reorderStripWidth - separatorTrailingPull
+    }
 
     /// Gap between edit mode's dashed border and the artwork inside it.
     private static let editCoverBorderInset: CGFloat = 4
@@ -524,17 +585,84 @@ struct AlbumDetailView: View {
         .overlay { coverPickerOverlay }
     }
 
-    /// Title and artist. Both variants are the same row with the same
-    /// control-group width beside the text, so this slot is the same height in
-    /// both modes and the swap moves nothing.
+    /// Title and artist between one control at each end of the line: shuffle
+    /// and play in view mode, edit mode's ⋯ and ⊕ in the same two slots.
+    ///
+    /// One row in both modes, the controls swapping inside their slots, so
+    /// each turns into its counterpart where it stands (`GlyphSwap`,
+    /// 2026-12-15, at the user's ask: shuffle into ⋯, play into ⊕, and back).
+    /// It used to be two whole rows cross-fading. The rings are drawn outside
+    /// the controls (`controlRing`), so the one play and ⊕ share holds still
+    /// while the glyph inside changes, and ⋯'s fades in around it.
+    ///
+    /// Play and shuffle once sat on their own row under the title, a 56pt band
+    /// spent on two glyphs; on the title's line they're where the eye already
+    /// is. One at each end makes the text's own box the middle of the line,
+    /// so it centres by sitting where it falls — they sat together at the
+    /// right at first, and centring the text then took measuring the gap.
+    /// Play keeps the right-hand corner (the primary action, under the thumb)
+    /// and shuffle the left. Both insets are the tracklist's own:
+    /// `rowLeadingInset` on the left, so shuffle's target starts on the
+    /// cover's tangent with the track numbers, and the 8pt of
+    /// `trackRowTrailingInset` on the right, so the ring's edge lands on the
+    /// track rows' right edge. Edit mode's slots are the same size, so the
+    /// line measures the same in both modes and the flip moves nothing on it.
     private var titleSlot: some View {
-        ZStack {
-            if isEditing {
-                editTitleRow
-            } else {
-                titleRow
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                if isEditing {
+                    // ⋯ wears play's ring where shuffle wore none: in edit
+                    // mode it is one of the two controls that do something.
+                    // Dimmed with the menu when there's nothing to rename.
+                    controlRing
+                        .opacity(editTracks.isEmpty ? 0.35 : 1)
+                        .transition(.opacity)
+                    editMoreMenu
+                        .transition(.glyphSwap)
+                } else {
+                    shuffleButton
+                        .transition(.glyphSwap)
+                }
             }
+            .frame(width: Self.playControlSize, alignment: .leading)
+
+            ZStack {
+                if isEditing {
+                    editTitleBlock
+                } else {
+                    titleBlock
+                }
+            }
+
+            ZStack {
+                // Play's ring, and ⊕'s, which takes its place: steady across
+                // the flip. Only an album that can't be written has no ⊕.
+                if !isEditing || album.canEdit {
+                    controlRing
+                        .transition(.opacity)
+                }
+                if isEditing {
+                    editAddMenu
+                        .transition(.glyphSwap)
+                } else {
+                    playButton
+                        .transition(.glyphSwap)
+                }
+            }
+            .frame(width: Self.playControlSize, alignment: .trailing)
         }
+        .padding(.leading, Self.rowLeadingInset)
+        .padding(.trailing, Self.trackRowTrailingInset - Self.listSideMargin)
+    }
+
+    /// The ring play wears, and ⊕ and ⋯ in edit mode: `GlassRim`, the library
+    /// covers' tilt-tracking hairline, which marks a primary action without
+    /// putting a plate under it. Drawn by `titleSlot` outside the controls,
+    /// so a ring two of them share doesn't swap with them.
+    private var controlRing: some View {
+        GlassRim(shape: Circle())
+            .frame(width: Self.playControlSize, height: Self.playControlSize)
+            .allowsHitTesting(false)
     }
 
     /// The blurb. Present whenever *either* mode has something to draw, so an
@@ -615,7 +743,10 @@ struct AlbumDetailView: View {
                 descriptionSlot
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, Self.listSideMargin)
+            // The cells stop `listTrailingGutter` short of the screen's right
+            // edge; the header gives it back, so it stays centred on screen.
+            .padding(.leading, Self.listSideMargin)
+            .padding(.trailing, Self.listSideMargin - Self.listTrailingGutter)
             .padding(.top, Self.coverTopGap)
             .padding(.bottom, 8)
             .listRowBackground(Color.clear)
@@ -633,12 +764,12 @@ struct AlbumDetailView: View {
     /// Between the cover, the title line and the blurb.
     private static let headerSpacing: CGFloat = 16
 
-    /// Title and artist, centered in what `titleRow` leaves between the two
+    /// Title and artist, centered in what `titleSlot` leaves between the two
     /// controls — which, the controls being the same size, is the middle of the
     /// line.
     ///
     /// Nothing here decides that. The block takes the width it is given and
-    /// centers inside it; the symmetry is `titleRow`'s doing.
+    /// centers inside it; the symmetry is `titleSlot`'s doing.
     private var titleBlock: some View {
         VStack(alignment: .center, spacing: 4) {
             FadingClampedText(
@@ -746,39 +877,6 @@ struct AlbumDetailView: View {
         }
     }
 
-    /// Shuffle, title and artist, play — one control at each end of the line
-    /// with the text centered between them.
-    ///
-    /// Play and shuffle used to sit on their own row underneath, which spent a
-    /// full 56pt band of header on two glyphs while the space beside a
-    /// one-line title sat empty. Bringing them onto the title's line put them
-    /// where the eye already is and handed the tracklist that band back.
-    ///
-    /// They sat *together* at the right at first, which left the text ranged
-    /// off to one side of a line whose other end was 68pt away — centering it
-    /// then took measuring that gap and shifting what was drawn into it.
-    /// Splitting the pair is the same correction made structurally: with a
-    /// control on each end the text's own box *is* the middle, so it centers by
-    /// sitting where it falls. Play keeps the right-hand corner — it is the
-    /// primary action and the thumb is already there — and shuffle takes the
-    /// left, where its 56pt target has the tracklist's own edge to sit on.
-    ///
-    /// Both insets are the tracklist's own: `rowLeadingInset` on the left, so
-    /// the shuffle target starts on the cover's tangent with the track numbers,
-    /// and the 8pt of `trackRowTrailingInset` on the right, so the play ring's
-    /// edge lands on the track rows' right edge.
-    private var titleRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            shuffleButton
-                .frame(width: Self.playControlSize, alignment: .leading)
-            titleBlock
-            playButton
-                .frame(width: Self.playControlSize, alignment: .trailing)
-        }
-        .padding(.leading, Self.rowLeadingInset)
-        .padding(.trailing, Self.trackRowTrailingInset - Self.listSideMargin)
-    }
-
     /// The blurb, below the title row.
     ///
     /// Track-name size at regular weight — it reads as another line of the
@@ -875,11 +973,12 @@ struct AlbumDetailView: View {
         Button {
             playerService.playAlbum(album)
         } label: {
+            // The ring is `titleSlot`'s, outside the button, so it holds still
+            // while play turns into edit mode's ⊕.
             Image(systemName: "play.fill")
                 .font(.ui(20, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: Self.playControlSize, height: Self.playControlSize)
-                .overlay { GlassRim(shape: Circle()) }
                 .contentShape(Circle())
         }
         .buttonStyle(ImprintButtonStyle())
@@ -943,29 +1042,6 @@ struct AlbumDetailView: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    /// Edit mode's counterpart to `titleRow`, and deliberately the same shape:
-    /// two `playControlSize` slots with the text centered between them. Same
-    /// insets, same 12pt gaps, and the same height floor — which it gets the
-    /// way `titleRow` does, from the button sitting in it rather than from a
-    /// frame. The two rows therefore measure identically and entering edit mode
-    /// moves nothing on this line.
-    private var editTitleRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            // Shuffle's place, holding the same 56pt slot — the text between
-            // the two is centered by *being* the middle, so the left slot has
-            // to stay occupied or the title slides sideways on entering edit
-            // mode. It used to be `Color.clear` doing nothing but hold the
-            // width; it now holds the bulk-rename menu at the same size.
-            editMoreMenu
-                .frame(width: Self.playControlSize, alignment: .leading)
-            editTitleBlock
-            editAddMenu
-                .frame(width: Self.playControlSize, alignment: .trailing)
-        }
-        .padding(.leading, Self.rowLeadingInset)
-        .padding(.trailing, Self.trackRowTrailingInset - Self.listSideMargin)
-    }
-
     /// Edit-mode counterpart of `descriptionBlock`, under the row that stands
     /// in for the transport buttons. Drawn on the same terms as the read-only
     /// one — only when there's a blurb — so there is no placeholder state to
@@ -989,45 +1065,61 @@ struct AlbumDetailView: View {
         .buttonStyle(.plain)
     }
 
-    /// Track list + album duration footer. Extracted from the List body
-    /// for type-checker budget (see `trackRowCell`).
-    var tracksSection: some View {
+    /// The tracklist and its total, in both modes: a row per track or disc
+    /// marker that stays on screen across the flip into edit mode and back,
+    /// changing what it draws rather than being swapped for another row.
+    ///
+    /// It was two sections, this and edit mode's, and the flip deleted every
+    /// row and inserted its counterpart, all of it cross-fading at once. Kept
+    /// as the same rows, each part turns into its counterpart where it stands
+    /// (2026-12-15, at the user's ask): the number into the trash, a disc's
+    /// length into its remove button, and the ⋯ shrinking away where the
+    /// system's reorder knob comes in (`listTrailingGutter` puts it there).
+    /// Edit mode lists the copy being edited (`editItems`), hidden tracks
+    /// included; view mode the album as it is. The total keeps its row in
+    /// edit mode, faded. Extracted from the List body for the type-checker's
+    /// budget (see `trackRowCell`).
+    var tracklistSection: some View {
+        let items = isEditing ? editItems : filteredDisplayItems
         // The rule beneath the last track is the *total's* — the line a sum
         // sits under — not something the tracklist owes its own last row. An
         // album whose durations haven't been measured yet (nothing cached)
         // has no total, and the rule was left hanging under the final track
         // with nothing beneath it to underline.
         let showsTotal = albumDurationSeconds > 0
-        let lastItemIndex = filteredDisplayItems.count - 1
+        let lastItemIndex = items.count - 1
         return Section {
-            ForEach(Array(filteredDisplayItems.enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 switch item {
                 case .track(let track):
                     trackRowCell(for: track)
                         .listRowSeparator(
-                            !showsTotal && index == lastItemIndex ? .hidden : .automatic,
+                            !isEditing && !showsTotal && index == lastItemIndex ? .hidden : .automatic,
                             edges: .bottom
                         )
                 case .discMarker(_, let label):
-                    let discSeconds = discDurationSeconds(forMarkerAt: index)
-                    DiscMarkerRow(
-                        label: label,
-                        duration: discSeconds > 0 ? formatDuration(discSeconds) : nil
-                    )
-                    .listRowInsets(EdgeInsets(top: 3, leading: Self.trackRowLeadingInset, bottom: 3, trailing: Self.trackRowTrailingInset))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    discMarkerCell(for: item, label: label, at: index)
                 }
             }
+            // Only while editing: set in view mode, a long press drags a row.
+            // The knobs come in by `listEditKick`.
+            .onMove(perform: isEditing ? { source, destination in
+                moveEditItems(from: source, to: destination)
+            } : nil)
 
-            if albumDurationSeconds > 0 {
+            if showsTotal {
                 HStack {
                     Spacer()
                     // Styled as the disc times (Phosphor readouts until
                     // 2026-12-04, at the user's ask).
+                    // Edit mode fades it rather than taking its row away: a row
+                    // taken out at the flip held the system's reorder knobs
+                    // back until the list had finished moving (2026-12-15).
                     Text(formattedAlbumDuration)
                         .font(.uiCaption)
                         .foregroundStyle(.secondary)
+                        .opacity(isEditing ? 0 : 1)
+                        .accessibilityHidden(isEditing)
                 }
                 // Trailing inset = TrackRow's 8pt row inset + the
                 // ~7pt gap between the "…" glyph's right edge and
@@ -1035,11 +1127,38 @@ struct AlbumDetailView: View {
                 // `ellipsis` glyph is ≈18pt wide, centered in 32).
                 // This aligns the duration text's right edge with
                 // the visible right edge of each row's ellipsis.
-                .listRowInsets(EdgeInsets(top: 12, leading: Self.trackRowLeadingInset, bottom: 8, trailing: Self.listSideMargin + 15))
+                .listRowInsets(EdgeInsets(top: 12, leading: Self.trackRowLeadingInset, bottom: 8, trailing: Self.listSideMargin + 15 - Self.listTrailingGutter))
                 .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                // Editing, the last track keeps the rule every track has.
+                .listRowSeparator(isEditing ? .automatic : .hidden, edges: .top)
+                .listRowSeparator(.hidden, edges: .bottom)
+            }
+
+            if listEditKick {
+                Color.clear
+                    .frame(height: 1)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityHidden(true)
             }
         }
+    }
+
+    /// A disc marker's row in either mode: its label centred between rules,
+    /// the disc's length at the right in view mode and, in its place, the
+    /// button that removes the marker in edit mode.
+    @ViewBuilder
+    private func discMarkerCell(for item: TracklistItem, label: String, at index: Int) -> some View {
+        let discSeconds = isEditing ? 0 : discDurationSeconds(forMarkerAt: index)
+        DiscMarkerRow(
+            label: isEditing ? "Disc \(editDiscNumbersByItemId[item.id] ?? 1)" : label,
+            duration: discSeconds > 0 ? formatDuration(discSeconds) : nil,
+            onRemove: isEditing ? { removeEditItem(id: item.id) } : nil
+        )
+        .listRowInsets(EdgeInsets(top: 3, leading: Self.trackRowLeadingInset, bottom: 3, trailing: Self.trackRowCellTrailingInset))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     /// Contents of the ellipsis menu. Same items, same order as the panel that
@@ -1152,7 +1271,8 @@ struct AlbumDetailView: View {
         }
     }
 
-    /// Track row + its full modifier chain, extracted from the List body.
+    /// Track row + its full modifier chain, in both modes — `editing` makes
+    /// it edit mode's (see `tracklistSection`). Extracted from the List body.
     /// Keeping this inline made the body expression exceed the
     /// type-checker's budget after the CloudDriveService refactor (the
     /// body was already near the cliff; see also `initialLoad`).
@@ -1160,7 +1280,7 @@ struct AlbumDetailView: View {
     private func trackRowCell(for track: Track) -> some View {
         TrackRow(
             track: track,
-            number: trackNumbers[track.googleFileId] ?? 0,
+            number: (isEditing ? editTrackNumbers : trackNumbers)[track.googleFileId] ?? 0,
             isCurrentTrack: playerService.currentTrack?.googleFileId == track.googleFileId,
             isPlaying: playerService.currentTrack?.googleFileId == track.googleFileId && playerService.isPlaying,
             isCached: track.isLocal || cachedTrackIds.contains(track.googleFileId),
@@ -1180,13 +1300,23 @@ struct AlbumDetailView: View {
             onShareLink: AlbumShareLink(track: track, in: album) == nil ? nil : {
                 offerShareLink(track: track)
             },
-            orbColors: orbColors
+            orbColors: orbColors,
+            editing: isEditing ? TrackRow.Editing(
+                name: editedTrackNames[track.googleFileId] ?? track.displayName,
+                onDelete: album.canEdit ? { editTrackToDelete = track } : nil,
+                onRename: { beginEditRename(.track(track)) }
+            ) : nil
         )
-        .listRowInsets(EdgeInsets(top: 3, leading: Self.trackRowLeadingInset, bottom: 3, trailing: Self.trackRowTrailingInset))
-        .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - Self.separatorTrailingPull }
+        .listRowInsets(EdgeInsets(top: 3, leading: Self.trackRowLeadingInset, bottom: 3, trailing: Self.trackRowCellTrailingInset))
+        .alignmentGuide(.listRowSeparatorTrailing) {
+            isEditing ? $0[.trailing] + Self.editSeparatorReach : $0[.trailing] - Self.separatorTrailingPull
+        }
         .listRowBackground(Color.clear)
         .contentShape(Rectangle())
         .onTapGesture {
+            // Edit mode's taps are its buttons': the name renames, the trash
+            // deletes, and the rest of the row does nothing.
+            guard !isEditing else { return }
             if track.isHidden {
                 // Play the hidden track solo — don't add it to the album queue
                 playerService.playTrack(track, inQueue: [track])
@@ -1195,24 +1325,26 @@ struct AlbumDetailView: View {
             }
         }
         .swipeActions(edge: .leading) {
-            Button {
-                playerService.addToQueue(track)
-                queuedTrackId = track.googleFileId
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    if queuedTrackId == track.googleFileId {
-                        queuedTrackId = nil
+            if !isEditing {
+                Button {
+                    playerService.addToQueue(track)
+                    queuedTrackId = track.googleFileId
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        if queuedTrackId == track.googleFileId {
+                            queuedTrackId = nil
+                        }
                     }
+                } label: {
+                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
                 }
-            } label: {
-                Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                // The system draws this label white in BOTH schemes and ignores
+                // any styling we put on it, so the tint has to carry the contrast.
+                // Only bites on the pale end of the palette; darker accents pass
+                // through untouched.
+                .tint(themeService.accentColor.legibleUnderWhiteLabel)
             }
-            // The system draws this label white in BOTH schemes and ignores
-            // any styling we put on it, so the tint has to carry the contrast.
-            // Only bites on the pale end of the palette; darker accents pass
-            // through untouched.
-            .tint(themeService.accentColor.legibleUnderWhiteLabel)
         }
         .overlay(alignment: .trailing) {
             if queuedTrackId == track.googleFileId {
@@ -1403,16 +1535,15 @@ struct AlbumDetailView: View {
                         LoadingIndicator(label: "Syncing from Drive...")
                         Spacer()
                     }
+                    // Centred on the screen, not on the cell, which stops
+                    // `listTrailingGutter` short of the right edge.
+                    .offset(x: Self.listTrailingGutter / 2)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
             } else {
                 headerSection
-                if isEditing {
-                    editTracksSection
-                } else {
-                    tracksSection
-                }
+                tracklistSection
 
                 if folderGone {
                     removedAlbumSection
@@ -1457,7 +1588,9 @@ struct AlbumDetailView: View {
         // Plain has no default top margin to cancel, so the header's own
         // top padding is the whole gap and nothing needs pulling upward.
         .contentMargins(.top, 0, for: .scrollContent)
-        .environment(\.editMode, .constant(isEditing ? .active : .inactive))
+        // So the system's reorder knob lands on each row's ⋯ in edit mode.
+        .contentMargins(.trailing, Self.listTrailingGutter, for: .scrollContent)
+        .environment(\.editMode, $listEditMode)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isEditing)

@@ -82,6 +82,31 @@ struct TrackRow: View {
     /// The playing-track globe's core colours, from the album's cover; `nil`
     /// for the orb's own.
     var orbColors: PlasmaOrbColors?
+    /// Edit mode's version of the row; `nil` in view mode. The same row in
+    /// both, so each part turns into its counterpart where it stands
+    /// (`GlyphSwap`): the number into the trash, and the ⋯ shrinking away
+    /// where the system's reorder knob comes in.
+    var editing: Editing?
+
+    struct Editing {
+        /// The name as it stands in the edit.
+        let name: String
+        /// `nil` where the album can't be written: the number stays.
+        let onDelete: (() -> Void)?
+        let onRename: () -> Void
+    }
+
+    private var name: String { editing?.name ?? track.displayName }
+
+    /// Which of the two modes the row draws, and whether its trash shows.
+    private struct Look: Equatable {
+        var editing = false
+        var deletable = false
+    }
+
+    private var liveLook: Look {
+        Look(editing: editing != nil, deletable: editing?.onDelete != nil)
+    }
 
     /// Plain text, styled as the file size under the name. Phosphor readouts
     /// until 2026-12-04, when the user asked for the app's own font and grey
@@ -95,6 +120,13 @@ struct TrackRow: View {
     }
 
     var body: some View {
+        FollowsInOwnAnimation(liveLook) { look in
+            row(look)
+        }
+    }
+
+    /// The row as `look` draws it; what it does goes by `editing` as it is.
+    private func row(_ look: Look) -> some View {
         HStack(spacing: 12) {
             // Ranged left, not centered. Centering meant the column had no
             // fixed left edge — a single digit sat ~9pt right of the row's
@@ -103,115 +135,149 @@ struct TrackRow: View {
             // numbers gives the column one edge, which is the edge the album
             // title is ranged off. The 24pt width is unchanged, so no track
             // name moves.
-            if isCurrentTrack {
-                // The globe stands in for the number, centred on where the
-                // number's text is (2026-12-04, at the user's ask, for the
-                // fluid orb before it): the number is laid out unseen, so the
-                // column and the row keep their measure, and the globe is an
-                // overlay on it, which centres on the text itself — over a
-                // "1" or a "23", not the column. Twice the number's height,
-                // it reaches past the column; nothing on it takes a touch.
-                numberText
-                    .hidden()
-                    .overlay { GlobeBeatOrb(isPlaying: isPlaying, colors: orbColors) }
-                    .frame(width: 24, alignment: .leading)
-            } else {
-                numberText
-                    .foregroundStyle(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
-                    .frame(width: 24, alignment: .leading)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                if isCurrentTrack {
-                    PlayingTrackName(name: track.displayName)
+            ZStack(alignment: .leading) {
+                if look.deletable {
+                    Button {
+                        editing?.onDelete?()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.uiSubheadline)
+                            .foregroundStyle(.red)
+                            .frame(width: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.glyphSwap)
+                } else if isCurrentTrack && !look.editing {
+                    // The globe stands in for the number, centred on where the
+                    // number's text is (2026-12-04, at the user's ask, for the
+                    // fluid orb before it): the number is laid out unseen, so the
+                    // column and the row keep their measure, and the globe is an
+                    // overlay on it, which centres on the text itself — over a
+                    // "1" or a "23", not the column. Twice the number's height,
+                    // it reaches past the column; nothing on it takes a touch.
+                    numberText
+                        .hidden()
+                        .overlay { GlobeBeatOrb(isPlaying: isPlaying, colors: orbColors) }
+                        .transition(.glyphSwap)
                 } else {
-                    Text(track.displayName)
-                        .font(.uiBody.weight(.medium))
-                        .foregroundColor(track.isHidden ? Color.secondary.opacity(0.5) : .primary)
-                        .fadingTruncation()
+                    // Edit mode's too, where the album can't be written.
+                    numberText
+                        .foregroundStyle(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+                        .transition(.glyphSwap)
                 }
+            }
+            .frame(width: 24, alignment: .leading)
 
-                HStack(spacing: 4) {
-                    if isCached {
-                        // Small dot marks a downloaded/on-device track.
-                        Circle()
-                            .frame(width: 6, height: 6)
-                            .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+            // Tapping the name renames it in edit mode. A button in both modes,
+            // so nothing is swapped at the flip, but one that takes no touches
+            // in view mode, where a tap goes through to the row and plays.
+            Button {
+                editing?.onRename()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    if isCurrentTrack {
+                        PlayingTrackName(name: name)
+                    } else {
+                        Text(name)
+                            .font(.uiBody.weight(.medium))
+                            .foregroundColor(track.isHidden ? Color.secondary.opacity(0.5) : .primary)
+                            .fadingTruncation()
                     }
-                    if let size = track.fileSize {
-                        Text(formatFileSize(size))
-                            .font(.uiCaption)
-                            .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+
+                    HStack(spacing: 4) {
+                        if isCached {
+                            // Small dot marks a downloaded/on-device track.
+                            Circle()
+                                .frame(width: 6, height: 6)
+                                .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+                        }
+                        if let size = track.fileSize {
+                            Text(formatFileSize(size))
+                                .font(.uiCaption)
+                                .foregroundColor(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+                        }
                     }
                 }
             }
+            .buttonStyle(.plain)
+            .allowsHitTesting(editing != nil)
+            .accessibilityRemoveTraits(editing == nil ? .isButton : [])
 
             Spacer()
 
-            Menu {
-                // File info section
-                Section {
-                    HStack {
-                        if let date = track.formattedModifiedDate {
-                            Text(date)
-                                .font(.ui(9))
-                        }
-                        if track.formattedModifiedDate != nil && !track.fileExtension.isEmpty {
-                            Divider()
-                        }
-                        if !track.fileExtension.isEmpty {
-                            Text(track.fileExtension)
-                                .font(.ui(9))
-                        }
-                    }
-                    .frame(height: 10)
-                }
-
-                Button {
-                    onToggleHidden?()
-                } label: {
-                    Label(track.isHidden ? "Unhide Track" : "Hide Track",
-                          systemImage: track.isHidden ? "eye" : "eye.slash")
-                }
-
-                if let onShareLink {
-                    Button(action: onShareLink) {
-                        Label("Share Link", systemImage: "link")
-                    }
-                }
-
-                Button {
-                    onDownload?()
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-
-                if let onSplit {
-                    Button(action: onSplit) {
-                        Label("Split Track", systemImage: "scissors")
-                    }
-                }
-
-                if !isLocal {
-                    Button {
-                        onToggleCache?()
-                    } label: {
-                        if isCached {
-                            Label("Remove Offline Access", systemImage: "xmark.circle")
-                        } else {
-                            Label("Make Available Offline", systemImage: "arrow.down.circle")
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.uiSubheadline)
-                    .foregroundStyle(.primary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
+            if !look.editing {
+                menu
+                    .transition(.glyphSwap)
             }
         }
         .padding(.vertical, 8)
+    }
+
+    /// The ⋯: everything you can do to one track. View mode's; edit mode has
+    /// the system's reorder knob in its place.
+    private var menu: some View {
+        Menu {
+            // File info section
+            Section {
+                HStack {
+                    if let date = track.formattedModifiedDate {
+                        Text(date)
+                            .font(.ui(9))
+                    }
+                    if track.formattedModifiedDate != nil && !track.fileExtension.isEmpty {
+                        Divider()
+                    }
+                    if !track.fileExtension.isEmpty {
+                        Text(track.fileExtension)
+                            .font(.ui(9))
+                    }
+                }
+                .frame(height: 10)
+            }
+
+            Button {
+                onToggleHidden?()
+            } label: {
+                Label(track.isHidden ? "Unhide Track" : "Hide Track",
+                      systemImage: track.isHidden ? "eye" : "eye.slash")
+            }
+
+            if let onShareLink {
+                Button(action: onShareLink) {
+                    Label("Share Link", systemImage: "link")
+                }
+            }
+
+            Button {
+                onDownload?()
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+
+            if let onSplit {
+                Button(action: onSplit) {
+                    Label("Split Track", systemImage: "scissors")
+                }
+            }
+
+            if !isLocal {
+                Button {
+                    onToggleCache?()
+                } label: {
+                    if isCached {
+                        Label("Remove Offline Access", systemImage: "xmark.circle")
+                    } else {
+                        Label("Make Available Offline", systemImage: "arrow.down.circle")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.uiSubheadline)
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
     }
 
     private func formatFileSize(_ bytes: Int64) -> String {
@@ -226,17 +292,26 @@ struct DiscMarkerRow: View {
     /// the underlying tracks haven't been measured yet — in that case the
     /// trailing side stays empty rather than showing "0:00".
     var duration: String? = nil
+    /// Edit mode's: takes the marker out. Drawn where the length is, which
+    /// gives way to it (`GlyphSwap`). `nil` in view mode.
+    var onRemove: (() -> Void)? = nil
 
     var body: some View {
+        FollowsInOwnAnimation(onRemove != nil) { editing in
+            row(editing: editing)
+        }
+    }
+
+    /// The row as edit mode or view mode draws it; the button's action goes
+    /// by `onRemove` as it is.
+    private func row(editing: Bool) -> some View {
         HStack(spacing: 8) {
-            // Invisible mirror of the trailing duration. Kept in layout
+            // Invisible mirror of the trailing piece. Kept in layout
             // (hidden, not omitted) so it reserves the same width as the
-            // real duration on the right — the two sides must have
-            // matching fixed-width pieces for the flexible dividers to
-            // balance and put the label at the true horizontal center.
-            if let duration {
-                durationText(duration).hidden()
-            }
+            // real one on the right — the two sides must have matching
+            // fixed-width pieces for the flexible dividers to balance and
+            // put the label at the true horizontal center.
+            trailingPiece(editing: editing).hidden()
 
             // Use matching VStack{Divider()} constructs on both sides
             // (rather than Spacer on the left) so their flex behavior
@@ -250,18 +325,41 @@ struct DiscMarkerRow: View {
                 .font(.uiCaption)
                 .foregroundStyle(.secondary)
 
-            // Thin line from the label's right edge to the duration's
-            // left edge. When there's no disc length (uncached tracks)
-            // this divider is kept in the layout but hidden, so the
-            // label still lands at the exact horizontal center.
+            // Thin line from the label's right edge to the trailing piece.
+            // When there's nothing there (no disc length measured, in view
+            // mode) it's kept in the layout but hidden, so the label still
+            // lands at the exact horizontal center.
             VStack { Divider() }
-                .opacity(duration == nil ? 0 : 1)
+                .opacity(duration == nil && !editing ? 0 : 1)
 
-            if let duration {
-                durationText(duration)
-            }
+            trailingPiece(editing: editing)
         }
         .padding(.vertical, 4)
+    }
+
+    /// The disc's length in view mode; the button that removes the marker in
+    /// edit mode, in the same place.
+    private func trailingPiece(editing: Bool) -> some View {
+        ZStack(alignment: .trailing) {
+            if editing {
+                Button {
+                    onRemove?()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.uiCaption)
+                        .foregroundStyle(.tertiary)
+                        // The duration's trailing offset, so the icon's right
+                        // edge lines up with the disc's time.
+                        .padding(.trailing, 7)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .transition(.glyphSwap)
+            } else if let duration {
+                durationText(duration)
+                    .transition(.glyphSwap)
+            }
+        }
     }
 
     @ViewBuilder
@@ -276,6 +374,48 @@ struct DiscMarkerRow: View {
             // ellipsis glyph (which sits ~7pt inside its 32pt frame,
             // with an 8pt row inset).
             .padding(.trailing, 7)
+    }
+}
+
+/// Draws `content` with `value` as of the row's own last animation, not as it
+/// arrives. The List redoes a track's or disc marker's cell when edit mode
+/// flips (it gains or loses the reorder knob; see
+/// `AlbumDetailView.listEditKick`), and a redone cell is redrawn without the
+/// flip's animation, so a change carried in on the row's parameters lands in
+/// one frame: on the simulator (2026-12-15) the trash and the ⋯ changed at
+/// once while the header beside them morphed. A change the row makes to its
+/// own state animates, so the row takes the new value into its own and
+/// animates that. Off screen it follows without one, so a row scrolled back
+/// in shows where things stand rather than catching up.
+private struct FollowsInOwnAnimation<Value: Equatable, Content: View>: View {
+    let value: Value
+    let content: (Value) -> Content
+    @State private var drawn: Value?
+    @State private var isOnScreen = false
+
+    init(_ value: Value, @ViewBuilder content: @escaping (Value) -> Content) {
+        self.value = value
+        self.content = content
+    }
+
+    var body: some View {
+        content(drawn ?? value)
+            .onAppear {
+                isOnScreen = true
+                take(value, animated: false)
+            }
+            .onDisappear { isOnScreen = false }
+            .onChange(of: value) { _, new in
+                take(new, animated: isOnScreen)
+            }
+    }
+
+    /// The flip's own animation (`withAnimation`'s default), so a row keeps
+    /// time with the header.
+    private func take(_ new: Value, animated: Bool) {
+        var transaction = Transaction(animation: animated ? .default : nil)
+        transaction.disablesAnimations = !animated
+        withTransaction(transaction) { drawn = new }
     }
 }
 

@@ -146,12 +146,6 @@ components:
     backgroundColor: "liquid-glass(regular, tint: {colors.smoke})"
     rounded: "{rounded.xl}"
     padding: 24px
-  action-tile:
-    backgroundColor: "liquid-glass(regular, interactive)"
-    textColor: "{colors.primary}"
-    typography: "{typography.headline}"
-    rounded: "{rounded.sm}"
-    padding: 16px
   list-group:
     backgroundColor: "{colors.surface}"
     rounded: "{rounded.lg}"
@@ -219,7 +213,7 @@ Everything else should look like it belongs with them.
    accent the user picks. No hues of our own: no blue, no cyan, no gradient
    washes.
 2. **Glass floats; content sits.** Liquid Glass is for what floats over
-   content: the pill, the dock, the picker, trays, and tiles that are actions.
+   content: the pill, the dock, the picker and trays.
    Content sits on the stage or on quiet surfaces. Never put glass on glass.
    Never put long text on clear glass.
 3. **Grow, don't present.** A control becomes the thing it opens (pill →
@@ -299,7 +293,7 @@ both have tabular figures, and both scale with Dynamic Type (`relativeTo:`).
   its tracking.
 - **Two-tone statements.** A short sentence in white says what is; a grey
   sentence after it, at the same size, says what to do about it:
-  "No albums yet. Any folder with songs in it can be one."
+  "No songs yet. Folders with songs in them show up here."
   Use `Text(lead:rest:)`. Inline emphasis inside grey text is a word in white,
   not bold.
 - **Numbers** are tabular (`.monospacedDigit()`) and roll
@@ -320,8 +314,8 @@ both have tabular figures, and both scale with Dynamic Type (`relativeTo:`).
 - **Rhythm:** 4–8 between a statement and its explanation, 24–28 between
   blocks, 32 before a footer.
 - **The grid is the library's geometry everywhere it appears.** Anything that
-  stands in for albums (the empty library's tiles) uses `LibraryView.gridGutter`
-  and square 12pt-corner cells.
+  stands in for albums (the empty library's waiting grid) uses
+  `LibraryView.gridGutter`, `gridColumnCount` and square 12pt-corner cells.
 - **The bottom band is the dock's and the pill's.** Content needs runway under
   it, and anything pinned to the bottom clears it (`NowPlayingPill.overlayHeight`).
 - **One primary action per screen**, full width, at the bottom where the thumb
@@ -363,6 +357,12 @@ it content to refract where you can.
   numbers.
 - **`snappy`** (0.22 s) for state that isn't movement: a selection, a label
   swapping.
+- **One control turning into another** (`.glyphSwap`): the old glyph shrinks
+  and blurs away as the new one grows out of the same point, as a symbol's
+  Replace effect does. Whatever the two share, a ring, is drawn outside them
+  and holds still. Edit mode's controls take their view-mode places this way:
+  shuffle and ⋯, play and ⊕, a track's number and its trash. Under Reduce
+  Motion, a cross-fade.
 - **`slide`** — 0.26 s, `cubic-bezier(0.33, 1, 0.68, 1)`. Pushes are flat
   lateral pans (`FlatSlideNavigation`); don't shorten them for "snappiness".
   In SwiftUI it's `Clearcoat.slide`, for anything that crosses the screen like
@@ -422,9 +422,11 @@ All of these are in `Clearcoat.swift` unless named otherwise.
   the specifics, then the primary button with the quiet one under it.
   `clearance` lifts it over the mini player when presented from inside the
   library. Used by the Google heads-up and the Drive card.
-- **Action tile** — `LibraryEmptyState`. A cover-sized square of interactive
-  glass, with its ornament at the top-left and its name in `headline` at the
-  bottom-left.
+- **Waiting grid** — `LibraryEmptyState`. The library's grid as bare covers'
+  edges in `hairline`, cleared in an ellipse around a `titleLarge` line and a
+  grey `subhead` under it, and fading out before the dock. No buttons: the
+  first step is +, and the words say so. (It replaced glass action tiles the
+  user wasn't a fan of, 2026-12-16.)
 - **List group and row** — `FindMusicView`. Rows on a `surface` group with a
   20pt corner and `divider`s from the name's edge. Each row: a pick, the name
   in `callout`, the amount on the right in `footnote` tabular (as an amount
