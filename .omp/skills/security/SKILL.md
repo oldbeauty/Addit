@@ -6,11 +6,16 @@ description: Addit's security posture as Google's CASA assessment sees it (ADA-C
 # Security posture (Addit)
 
 Google approves the restricted `drive` scope only after an annual CASA
-assessment by an App Defense Alliance lab. Addit's first was required by
-**2027-03-06** (Google's email of 2026-12-06), at **AL1** (formerly Tier 2),
-with TAC Security, Google's preferred lab. The lab scans the app's `.ipa`,
-reviews a questionnaire, and asks for evidence; once it issues a Letter of
-Validation, reply to Google's 2026-12-06 email in that thread.
+assessment by one of the App Defense Alliance's authorized labs (listed at
+appdefensealliance.org/certification/authorized-labs). Addit's first was
+required by **2027-03-06** (Google's email of 2026-12-06), at **AL1**
+(formerly Tier 2). Google's email named TAC Security as its preferred lab,
+but any listed lab's letter counts: SecusyAI, for one, is the self-serve
+shop of ValueMentor, which is on the list. The lab scans the app, reviews a
+questionnaire, and asks for evidence (TAC took KeePassium's `.ipa`;
+ValueMentor asks for build access and code snippets). It sends its Letter of
+Validation to Google itself; then reply to Google's 2026-12-06 email in that
+thread.
 
 Addit's shape makes most of the spec simple: **no backend**. The phone talks
 to Google and Microsoft directly; hollowpoint.tv serves public pages and

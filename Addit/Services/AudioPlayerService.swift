@@ -69,22 +69,65 @@ final class AudioPlayerService {
         let seekFrame: AVAudioFramePosition
         /// `playerNode.sampleTime` value that corresponds to
         /// `seekFrame` of `audioFile`. Subtract this from the current
-        /// `playerTime.sampleTime` to get frames elapsed within the
-        /// current audio file. Grows monotonically across gapless
+        /// `playerTime.sampleTime` to get the node's frames elapsed within
+        /// the current audio file. Grows monotonically across gapless
         /// transitions; resets to 0 on every `playerNode.stop()`.
         let playerTimeOffset: AVAudioFramePosition
+        /// The rate `playerNode` renders at (`playerNodeRate`), which its
+        /// sample clock counts in. Usually the file's own, since
+        /// `loadAndPlay` connects the node at the file's format. Not for a
+        /// gapless follower of another sample rate: the node resamples a file
+        /// segment that doesn't match it, so the node's frames and the file's
+        /// differ, and everything here converts between the two. Equal rates
+        /// convert nothing.
+        let nodeRate: Double
+
+        init(audioFile: AVAudioFile, seekFrame: AVAudioFramePosition, playerTimeOffset: AVAudioFramePosition, nodeRate: Double) {
+            self.audioFile = audioFile
+            self.seekFrame = seekFrame
+            self.playerTimeOffset = playerTimeOffset
+            // A node with no format yet reports 0, which would divide by
+            // zero below. Its file's rate is the honest guess.
+            self.nodeRate = nodeRate > 0 ? nodeRate : audioFile.processingFormat.sampleRate
+        }
 
         var sampleRate: Double { audioFile.processingFormat.sampleRate }
         var totalFrames: AVAudioFramePosition { audioFile.length }
         var duration: TimeInterval { Double(totalFrames) / sampleRate }
+
+        /// The file's frames that take `nodeFrames` of the node's to play.
+        func fileFrames(forNodeFrames nodeFrames: AVAudioFramePosition) -> AVAudioFramePosition {
+            guard nodeRate != sampleRate else { return nodeFrames }
+            return AVAudioFramePosition((Double(nodeFrames) * sampleRate / nodeRate).rounded())
+        }
+
+        /// The node's frames that `fileFrames` of the file take to play.
+        func nodeFrames(forFileFrames fileFrames: AVAudioFramePosition) -> AVAudioFramePosition {
+            guard nodeRate != sampleRate else { return fileFrames }
+            return AVAudioFramePosition((Double(fileFrames) * nodeRate / sampleRate).rounded())
+        }
+
+        /// The frame of the file playing at a `playerNode` sample-time
+        /// reading.
+        func fileFrame(forEngineSampleTime engineSampleTime: AVAudioFramePosition) -> AVAudioFramePosition {
+            seekFrame + fileFrames(forNodeFrames: engineSampleTime - playerTimeOffset)
+        }
 
         /// Map a `playerNode` sample-time reading to the corresponding
         /// elapsed-time-in-file. Returned value is monotonic in
         /// `engineSampleTime` for as long as the anchor doesn't change.
         func elapsedSeconds(forEngineSampleTime engineSampleTime: AVAudioFramePosition) -> TimeInterval {
             let elapsedFrames = engineSampleTime - playerTimeOffset
-            return Double(seekFrame + elapsedFrames) / sampleRate
+            return Double(seekFrame) / sampleRate + Double(elapsedFrames) / nodeRate
         }
+    }
+
+    /// The rate `playerNode` renders at: its output format's. `loadAndPlay`
+    /// sets it to the file it loads, and a gapless follower of another rate
+    /// keeps it, the node resampling the follower. Every `PlaybackAnchor`
+    /// takes its `nodeRate` from here, never from its file.
+    private var playerNodeRate: Double {
+        playerNode.outputFormat(forBus: 0).sampleRate
     }
     @ObservationIgnored private var anchor: PlaybackAnchor?
     @ObservationIgnored private var timeTimer: CADisplayLink?
@@ -187,6 +230,14 @@ final class AudioPlayerService {
     /// `.ended` notification altogether, since `setActive(true)` mid-call tells
     /// the system the interruption is over and there's nothing left to end.
     @ObservationIgnored private var isInterrupted = false
+
+    /// Counts `.began`s, so a load can tell whether an interruption started
+    /// while it was in flight (`loadAndPlay` holds such a load rather than
+    /// starting it into the call). `isInterrupted` alone can't say that, and
+    /// it can't be trusted to clear either: Apple doesn't promise an `.ended`
+    /// for every `.began`, so holding every load while it's set could leave
+    /// every track tapped afterwards silent.
+    @ObservationIgnored private var interruptionEpoch: UInt64 = 0
 
     init() {
         configureAudioSession()
@@ -573,7 +624,7 @@ final class AudioPlayerService {
 
         playerNode.stop()
 
-        anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: targetFrame, playerTimeOffset: 0)
+        anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: targetFrame, playerTimeOffset: 0, nodeRate: playerNodeRate)
         let remainingFrames = AVAudioFrameCount(totalFrames - targetFrame)
 
         playerNode.scheduleSegment(audioFile, startingFrame: targetFrame, frameCount: remainingFrames, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -604,7 +655,7 @@ final class AudioPlayerService {
         scheduleGeneration &+= 1
         let gen = scheduleGeneration
 
-        anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: targetFrame, playerTimeOffset: 0)
+        anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: targetFrame, playerTimeOffset: 0, nodeRate: playerNodeRate)
         let remainingFrames = AVAudioFrameCount(totalFrames - targetFrame)
 
         playerNode.scheduleSegment(audioFile, startingFrame: targetFrame, frameCount: remainingFrames, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -855,7 +906,7 @@ final class AudioPlayerService {
                   let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else {
                 return snapshot.seekFrame
             }
-            return snapshot.seekFrame + (playerTime.sampleTime - snapshot.playerTimeOffset)
+            return snapshot.fileFrame(forEngineSampleTime: playerTime.sampleTime)
         }()
         let remaining = AVAudioFrameCount(max(0, snapshot.totalFrames - currentFrame))
         guard remaining > 0 else {
@@ -888,7 +939,7 @@ final class AudioPlayerService {
         // Re-anchor the time-tracking baseline. playerNode.lastRenderTime
         // resets to 0 after stop(); we treat currentFrame as the new
         // "where in the file we're at" anchor.
-        anchor = PlaybackAnchor(audioFile: currentFile, seekFrame: currentFrame, playerTimeOffset: 0)
+        anchor = PlaybackAnchor(audioFile: currentFile, seekFrame: currentFrame, playerTimeOffset: 0, nodeRate: playerNodeRate)
 
         playerNode.scheduleSegment(
             currentFile,
@@ -976,6 +1027,8 @@ final class AudioPlayerService {
 
         isLoadingTrack = true
         isLoading = true
+        // Whether a call starts while this loads (the hold further down).
+        let interruptionsAtStart = interruptionEpoch
         // Time to finish if the phone locks mid-load — see `LoadKeepAlive`.
         let keepAlive = LoadKeepAlive()
         defer { keepAlive.end() }
@@ -1063,17 +1116,46 @@ final class AudioPlayerService {
             scheduleGeneration &+= 1
             let gen = scheduleGeneration
 
-            anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: 0, playerTimeOffset: 0)
-
-            // Reconnect with the file's format
+            // Reconnect with the file's format, before the anchor, which
+            // takes its rate from the node.
             engine.disconnectNodeOutput(playerNode)
             engine.connect(playerNode, to: engine.mainMixerNode, format: audioFile.processingFormat)
+
+            anchor = PlaybackAnchor(audioFile: audioFile, seekFrame: 0, playerTimeOffset: 0, nodeRate: playerNodeRate)
 
             duration = Double(audioFile.length) / audioFile.processingFormat.sampleRate
             currentTime = 0
 
             // Generate waveform asynchronously from the file URL
             generateWaveform(from: waveformSourceURL, for: track)
+
+            // A call (or Siri, an alarm) began while this was loading and is
+            // still on. Starting now would activate the session mid-call,
+            // which plays into the call and costs the `.ended` notification
+            // (`isInterrupted`). So leave the track exactly as `.began` leaves
+            // a playing one, ready and silent: nothing on the node,
+            // `needsRescheduleOnPlay` set, a resume owed. `.ended` then plays
+            // it from the top through `resumeAfterInterruption`, and so does a
+            // tap on play, or the retry's give-up, which stops the engine.
+            //
+            // A load *started* during the call isn't held. That's the
+            // listener asking for audio now, as before, and it keeps a stuck
+            // `isInterrupted` (no `.ended` ever came) from silencing every
+            // track tapped afterwards.
+            if isInterrupted, interruptionEpoch != interruptionsAtStart {
+                needsRescheduleOnPlay = true
+                wasPlayingBeforeInterruption = true
+                isPlaying = false
+                playbackError = nil
+                isLoading = false
+                isLoadingTrack = false
+                updateNowPlayingInfo()
+                prefetchUpcoming()
+                #if DEBUG
+                print("[Q] loadAndPlay HELD track=\"\(track.name)\" — a call began mid-load; .ended starts it")
+                #endif
+                return
+            }
 
             playerNode.scheduleSegment(audioFile, startingFrame: 0, frameCount: AVAudioFrameCount(audioFile.length), at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 self?.completionFired(generation: gen)
@@ -1101,7 +1183,20 @@ final class AudioPlayerService {
             playbackError = nil
             isLoading = false
             isLoadingTrack = false
-            play()
+            // `play()` reports a start that fails by returning false, and
+            // this used to drop it: the load carried on as if it had worked,
+            // and with `isPlaying` still true from the track before, the lock
+            // screen ran its playhead over silence. At a track boundary with
+            // the phone asleep that's a silent stop. Now it fails like any
+            // other start: paused, with an alert that offers Try Again.
+            //
+            // Not while a resume is owed, though: a track tapped mid-call
+            // while something was playing, or a load landing while the
+            // resume after a call is still retrying. The resume plays the
+            // segment scheduled here, so an alert then would be a false
+            // alarm. (A load a call overtook never gets here: it's held
+            // above.)
+            guard play() || wasPlayingBeforeInterruption else { throw PlaybackFailure.Reason.audioUnavailable }
             updateNowPlayingInfo()
             prefetchUpcoming()
             scheduleNextTrackGapless(afterGeneration: gen)
@@ -1436,16 +1531,33 @@ final class AudioPlayerService {
                 try Task.checkCancellation()
                 guard gen == scheduleGeneration else { return }
 
-                // Check format compatibility — must match current format for gapless
-                guard let currentSnapshot = anchor else { return }
-                let currentFormat = currentSnapshot.audioFile.processingFormat
+                // A follower of another sample rate stays gapless. The node
+                // resamples a file segment that doesn't match its own rate
+                // (AVAudioPlayerNode's docs: "when playing file segments, the
+                // node makes sample rate conversions, if necessary"), so it's
+                // scheduled on the node as it stands, and the anchor counts
+                // its frames at both rates (`PlaybackAnchor.nodeRate`).
+                //
+                // A different rate used to be refused here, which sent the
+                // boundary to `next()` and a full reload: the node stopped,
+                // rewired for the new rate, the engine checked, all with the
+                // phone asleep. It stopped there: a 48 kHz MP3 into a 44.1 kHz
+                // M4A, 2026-12-17. A different channel count still reloads, since
+                // the node drops or adds channels rather than mixing them.
+                guard anchor != nil else { return }
+                let nodeFormat = playerNode.outputFormat(forBus: 0)
                 let nextFormat = audioFile.processingFormat
-
-                guard currentFormat.sampleRate == nextFormat.sampleRate,
-                      currentFormat.channelCount == nextFormat.channelCount else {
-                    // Format mismatch — fall back to normal transition
+                guard nextFormat.channelCount == nodeFormat.channelCount else {
+                    #if DEBUG
+                    print("[Q] preload SKIPPED track=\"\(nextTrack.name)\" channels=\(nextFormat.channelCount) node=\(nodeFormat.channelCount) — the boundary reloads")
+                    #endif
                     return
                 }
+                #if DEBUG
+                if nextFormat.sampleRate != nodeFormat.sampleRate {
+                    print("[Q] preload track=\"\(nextTrack.name)\" at \(Int(nextFormat.sampleRate)) Hz on a \(Int(nodeFormat.sampleRate)) Hz node — resampled by the node")
+                }
+                #endif
 
                 // Pre-generate waveform for seamless visual transition,
                 // reusing the track's cached copy when one exists.
@@ -1798,12 +1910,16 @@ final class AudioPlayerService {
             // The whole anchor (audioFile / seekFrame / playerTimeOffset)
             // is updated in a single struct assignment — `updateCurrentTime`
             // can never see a mix of new-track and old-track fields.
+            //
+            // In the node's frames, which the offset counts: a follower the
+            // node resampled took a different number of them than it has of
+            // its own (`PlaybackAnchor.nodeRate`).
             let outgoing = anchor
-            let framesJustPlayed = (outgoing?.totalFrames ?? 0) - (outgoing?.seekFrame ?? 0)
+            let framesJustPlayed = outgoing.map { $0.nodeFrames(forFileFrames: $0.totalFrames - $0.seekFrame) } ?? 0
             let newOffset = (outgoing?.playerTimeOffset ?? 0) + framesJustPlayed
 
             currentIndex = nextIndex
-            anchor = PlaybackAnchor(audioFile: nextFile, seekFrame: 0, playerTimeOffset: newOffset)
+            anchor = PlaybackAnchor(audioFile: nextFile, seekFrame: 0, playerTimeOffset: newOffset, nodeRate: playerNodeRate)
             duration = Double(nextFile.length) / nextFile.processingFormat.sampleRate
             currentTime = 0
 
@@ -1965,6 +2081,7 @@ final class AudioPlayerService {
             // (a real pause, by the user or by a route going away) voids it.
             wasPlayingBeforeInterruption = owesResume || wasPlayingBeforeInterruption
             isInterrupted = true
+            interruptionEpoch &+= 1
         case .ended:
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions ?? 0)
@@ -2028,6 +2145,15 @@ final class AudioPlayerService {
                     self.wasPlayingBeforeInterruption = false
                     return
                 }
+                // A track still loading starts itself when it lands, now that
+                // `isInterrupted` is clear. Resuming here would resume the
+                // track it replaces: at a boundary that one is at its end, so
+                // `play()` advanced again and skipped the loading track;
+                // mid-track, the old one's remainder went on the node and the
+                // new one played straight after it. So wait for the next
+                // attempt. If the load lands in between, it's playing, and the
+                // check above pays the debt.
+                if self.isLoadingTrack { continue }
                 if self.play() {
                     self.wasPlayingBeforeInterruption = false
                     #if DEBUG
@@ -2037,6 +2163,17 @@ final class AudioPlayerService {
                 }
             }
             guard let self else { return }
+            // Still loading after the last attempt: the load starts the track
+            // itself when it lands, and starts the engine for it, so there's
+            // nothing to give up on. A start that fails then says so (the
+            // debt is paid, so `loadAndPlay` raises its alert).
+            if self.isLoadingTrack {
+                self.wasPlayingBeforeInterruption = false
+                #if DEBUG
+                print("[Q] interruption resume left to the load in flight")
+                #endif
+                return
+            }
             #if DEBUG
             print("[Q] interruption resume gave up; left paused at \(currentTime)")
             #endif
@@ -2065,7 +2202,14 @@ final class AudioPlayerService {
     /// reconnect while already paused and `.ended` resumes into a good graph;
     /// second, and we stop the silent playback, reconnect, and resume it here.
     private func handleEngineConfigurationChange() {
-        let wasPlaying = isPlaying
+        // Not while a track loads: `loadAndPlay` stopped the node first thing,
+        // so nothing is playing, whatever `isPlaying` still says from the
+        // track before. Pausing and playing here would resume *that* track —
+        // at a boundary it's at its end, so `play()` advanced again and
+        // skipped the one loading; mid-track, both played back to back. A
+        // call can raise this mid-load, before its own `.began`. The load
+        // reconnects the node itself when it lands.
+        let wasPlaying = isPlaying && !isLoadingTrack
         if wasPlaying { pause() }
         engine.connect(playerNode, to: engine.mainMixerNode, format: nil)
         engine.prepare()

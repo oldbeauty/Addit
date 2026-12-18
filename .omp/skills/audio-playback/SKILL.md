@@ -81,9 +81,63 @@ construction.
 - `playerTimeOffset` accumulates across gapless transitions (tracks
   `playerNode.sampleTime` cumulatively). Resets to 0 on `playerNode.stop()` and
   in `replaceCurrentScheduling`.
+- A fourth field, **`nodeRate`**, is the rate the node's clock counts in
+  (`playerNodeRate`, read from the node at construction). `seekFrame` and
+  `totalFrames` count the *file's* frames and `playerTimeOffset` the *node's*;
+  they differ only for a gapless follower of another sample rate (next
+  section). Go through `fileFrame(forEngineSampleTime:)`,
+  `nodeFrames(forFileFrames:)` and `elapsedSeconds`, never raw subtraction.
 - `handleTrackEnd` uses the deterministic `framesJustPlayed = totalFrames -
   seekFrame` (NOT `lastRenderTime` at the boundary) because
   `playerTime(forNodeTime:)` can return `nil` exactly at segment boundaries.
+
+## A follower of another sample rate stays gapless
+
+`AVAudioPlayerNode` resamples a **file segment** whose rate isn't its own
+(Apple's docs: "when playing file segments, the node makes sample rate
+conversions, if necessary"; not true of buffers). So the preload schedules a
+follower of any rate on the node as it stands, and refuses only a different
+**channel count**, which the node would drop or add rather than mix.
+
+- **Why** (2026-12-17): an album stopped dead, screen locked, where a 48 kHz
+  MP3 was followed by a 44.1 kHz M4A. The preload used to
+  refuse any rate change, so that boundary went to `next()` and a full reload:
+  node stopped, rewired for the new rate, engine checked, with the phone
+  asleep. That reload never produced sound and said nothing. Why it fails
+  asleep is still unconfirmed (the user remembers an old "can't make a new
+  engine while asleep" issue; the code has one engine and never remakes it).
+  Making rate changes gapless keeps them off that path entirely.
+- **The frame maths.** The node's clock runs at `nodeRate` through a resampled
+  follower, so `elapsedSeconds` is `seekFrame / fileRate + nodeFrames /
+  nodeRate`, the gapless boundary adds the outgoing track in *node* frames
+  (`nodeFrames(forFileFrames:)`), and `replaceCurrentScheduling` reads the
+  file frame through `fileFrame(forEngineSampleTime:)`. Without it the clock
+  ran 9% fast through a 44.1 kHz follower on a 48 kHz node.
+- **Checked offline** against the two real files (manual rendering, a 48 kHz
+  node, the 3 s tail of one then the other): the follower sits at 0 frames
+  lag, correlation 0.9999, against an independent `AVAudioConverter`
+  resample. Confirmed on the phone the same day, screen locked: the MP3 from
+  the top into the M4A and on into another 48 kHz track, every
+  boundary `branch=gapless` in the `[Q]` log, the preload logging
+  "resampled by the node".
+- `loadAndPlay` no longer drops `play()`'s `false`: a start that fails throws
+  `.audioUnavailable` (paused, alert with Try Again). It used to carry on with
+  `isPlaying` still true from the last track, a lock-screen playhead over
+  silence. **Except while a resume is owed** (see "A load meets a call").
+- **The queue fixes are untouched by this** (audited 2026-12-17 at the user's
+  ask). Nothing that decides the next track — `desiredNextTrack`, the
+  NO-OP/RESTAMP/re-preload/`replaceCurrentScheduling` branches,
+  `restageFollowerAfterReorder`, the generation and token checks — reads a
+  format or a frame. A different rate only changes which followers get
+  staged (more, now), and the frame maths. Checked with the shipping
+  `PlaybackAnchor` compiled into a harness: same-rate anchors give the old
+  results exactly (200k random cases), and a late queue change restarting a
+  resampled follower 40 s in resumes 0.0 ms from where the clock said; the
+  old maths would have jumped ~3.5 s ahead.
+- Still on the reload path at a boundary: a channel-count change (a mono demo
+  among stereo songs), a preload that failed, and anything after a
+  `convertToCompatibleFormat`. If one of those stops asleep, the `[Q]` log of
+  the reload is what's needed.
 
 ## `nextIsFromUserQueue` + queue splicing
 
@@ -236,6 +290,38 @@ mid-call tells the system the interruption is over, so there is nothing left for
 it to end, and playback then never resumes on its own afterwards. A call also
 raises `.began` more than once (ring, then connect), so the second one must find
 the resume debt still standing rather than clearing it.
+
+### A load meets a call (2026-12-17)
+
+`loadAndPlay` stops the node first thing, so **while `isLoadingTrack` nothing
+is playing**, whatever `isPlaying` still says from the track before. Three
+places used to trust that stale `isPlaying` and resume the *outgoing* track:
+at a boundary it sits at its end, so `play()` advanced again and skipped the
+track that was loading; mid-track, its remainder went on the node and the new
+track played straight after it. Now:
+
+- **A load a call overtook is held.** `interruptionEpoch` counts `.began`s, and
+  a load notes it when it starts. If it lands with `isInterrupted` set and the
+  count moved, it leaves the track as `.began` leaves a playing one: nothing
+  on the node, `needsRescheduleOnPlay` set, a resume owed. `.ended` plays it
+  from the top (`[Q] loadAndPlay HELD`). Starting it would have activated the
+  session mid-call.
+- **A load started during the call is not held.** That's the listener asking
+  for audio, as before. It's also why the test is the count and not
+  `isInterrupted` alone: Apple doesn't promise an `.ended` for every
+  `.began`, and a stuck flag must not silence every track tapped afterwards.
+- **`resumeAfterInterruption` waits for a load in flight** (`continue`), and
+  after its last attempt leaves the start to the load rather than stopping
+  the engine under it.
+- **`handleEngineConfigurationChange` doesn't pause/play during a load.** A
+  call can raise it mid-load before its own `.began`; that pause also stopped
+  the engine, which is what loses `.ended`.
+- `loadAndPlay`'s failed-start alert is skipped while a resume is owed
+  (`wasPlayingBeforeInterruption`), since the resume plays what it scheduled.
+
+Not yet tested with a real call or Siri on the phone. The quick check: tap a
+song that isn't downloaded, bring up Siri at once, dismiss it after the
+download would be done; the song should start then, from the top.
 
 ## PixelSortCoverView — design intent
 
